@@ -349,8 +349,27 @@ fn bound_fixture_with_context<C: BuildContext>(
     Vec<u8>,
     Vec<u8>,
 ) {
-    let mut f = build_factory_profile_with_context(context, 0, true, 1, retain, 3, false);
+    bound_fixture_with_programs(context, duration, retain, false)
+}
+
+fn bound_fixture_with_programs<C: BuildContext>(
+    context: C,
+    duration: u64,
+    retain: bool,
+    succession: bool,
+) -> (
+    FactoryFixture<C>,
+    TransactionView,
+    Vec<u8>,
+    Vec<u8>,
+    Vec<u8>,
+) {
+    let mut f =
+        build_factory_profile_with_programs(context, 0, true, 1, retain, 3, false, succession);
     let mut source = f.plan.source.clone();
+    if succession {
+        source.vaults[0].value.reserve += 30_000_000_000;
+    }
     source.vaults[0].value.business_ckb = 900_000_000_000;
     let (rights, root) = claims([300_000_000_000; 3]);
     let mut header = f.header;
@@ -3016,3 +3035,6 @@ pub(super) fn produce_wo_morph_08c(seed: u64, supplied: Option<SeedContext>) -> 
         "transactions": transactions,
     })
 }
+
+#[path = "factory_succession.rs"]
+mod succession;

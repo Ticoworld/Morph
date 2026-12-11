@@ -5201,6 +5201,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "morph-factory-succession"
+version = "0.1.0"
+dependencies = [
+ "ckb-std",
+ "morph-script-common",
+]
+
+[[package]]
 name = "morph-factory-type"
 version = "0.1.0"
 dependencies = [

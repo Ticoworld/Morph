@@ -114,6 +114,29 @@ fn build_factory_profile_with_context<C: BuildContext>(
     n: u8,
     maximum_scripts: bool,
 ) -> FactoryFixture<C> {
+    build_factory_profile_with_programs(
+        context,
+        typed,
+        plain,
+        child_count,
+        retain,
+        n,
+        maximum_scripts,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_factory_profile_with_programs<C: BuildContext>(
+    context: C,
+    typed: usize,
+    plain: bool,
+    child_count: usize,
+    retain: bool,
+    n: u8,
+    maximum_scripts: bool,
+    succession: bool,
+) -> FactoryFixture<C> {
     let mut template = build_initial_profile_with_context(
         context,
         typed,
@@ -190,7 +213,11 @@ fn build_factory_profile_with_context<C: BuildContext>(
     let id = derived_funding_anchor(&first, 0);
     let factory_type = deploy_contract(
         &mut template.context,
-        "morph-factory-type",
+        if succession {
+            "morph-factory-succession"
+        } else {
+            "morph-factory-type"
+        },
         factory::encode_factory_multi_asset_type_args(&id)
             .unwrap()
             .to_vec(),
@@ -202,8 +229,15 @@ fn build_factory_profile_with_context<C: BuildContext>(
     );
     let mut args = id.to_vec();
     args.extend_from_slice(factory_type.calc_script_hash().as_slice());
-    let factory_vault_lock =
-        deploy_contract(&mut template.context, "morph-factory-vault-lock", args);
+    let factory_vault_lock = deploy_contract(
+        &mut template.context,
+        if succession {
+            "morph-factory-succession"
+        } else {
+            "morph-factory-vault-lock"
+        },
+        args,
+    );
     let mut source = template.package.manifest.clone();
     for vault in &mut source.vaults {
         vault.lock_hash = factory_vault_lock.calc_script_hash().unpack();

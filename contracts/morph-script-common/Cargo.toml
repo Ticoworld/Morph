@@ -17,3 +17,6 @@ sha2.workspace = true
 
 [target.'cfg(target_arch = "riscv64")'.dependencies]
 ckb-std.workspace = true
+
+[features]
+research-succession = []

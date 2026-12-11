@@ -1169,3 +1169,6 @@ fn verify_factory_external_contributions(
     }
     Ok(())
 }
+
+#[cfg(feature = "research-succession")]
+pub mod succession;
