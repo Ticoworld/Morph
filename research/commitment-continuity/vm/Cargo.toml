@@ -1,5 +1,5 @@
 [workspace]
-members = ["pool-lock", "fixture"]
+members = ["pool-lock", "multi-pool-lock", "fixture"]
 resolver = "2"
 
 [patch.crates-io]

@@ -35,7 +35,7 @@ From this directory in Linux/WSL with Rust 1.95.0 and `riscv64imac-unknown-none-
 export CARGO_TARGET_DIR=/path/to/existing/cargo-target
 cargo +1.95.0 build --locked --offline --release --target riscv64imac-unknown-none-elf -p research-pool-lock
 export POOL_LOCK_BIN="$CARGO_TARGET_DIR/riscv64imac-unknown-none-elf/release/research-pool-lock"
-cargo +1.95.0 test --locked --offline --release -p research-pool-fixture -- --nocapture
+cargo +1.95.0 test --locked --offline --release -p research-pool-fixture pooled_commitment_lifecycle_vm -- --nocapture
 ```
 
 The original 14 Python host tests also passed using `python -B -m unittest discover -s research/commitment-continuity -v` from the repository root. Neither this experiment nor those tests require a native CKB node.
