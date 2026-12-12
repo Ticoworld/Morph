@@ -40,7 +40,9 @@ export CARGO_TARGET_DIR=/path/to/existing/cargo-target
 cargo +1.95.0 build --locked --offline --release --target riscv64imac-unknown-none-elf -p research-pool-lock -p research-multi-pool-lock
 export POOL_LOCK_BIN="$CARGO_TARGET_DIR/riscv64imac-unknown-none-elf/release/research-pool-lock"
 export MULTI_POOL_LOCK_BIN="$CARGO_TARGET_DIR/riscv64imac-unknown-none-elf/release/research-multi-pool-lock"
-cargo +1.95.0 test --locked --offline --release -p research-pool-fixture -- --nocapture --test-threads=1
+cargo +1.95.0 test --locked --offline --release -p research-pool-fixture pooled_commitment_lifecycle_vm -- --nocapture
+cargo +1.95.0 test --locked --offline --release -p research-pool-fixture pooled_and_independent_scaling_vm -- --nocapture
+cargo +1.95.0 test --locked --offline --release -p research-pool-fixture shared_pool_create_handoff_and_independent_recovery -- --nocapture
 ```
 
 The focused suite passed 3/3, including the preserved single-slot lifecycle; all 14 prior Python host tests passed separately. Measurements come from this checked fixture, not native-node or deployed-chain evidence.

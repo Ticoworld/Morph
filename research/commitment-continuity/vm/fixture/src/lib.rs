@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests {
     include!("multi.rs");
+    include!("adapter.rs");
     use ckb_testtool::{
         builtin::ALWAYS_SUCCESS,
         ckb_types::{

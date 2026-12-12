@@ -1387,6 +1387,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "morph-script-common"
+version = "0.1.0"
+dependencies = [
+ "ckb-hash",
+ "ckb-std",
+ "k256",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1735,6 +1745,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "research-morph-adapter"
+version = "0.1.0"
+dependencies = [
+ "ckb-std",
+ "k256",
+ "morph-script-common",
+]
+
+[[package]]
 name = "research-multi-pool-lock"
 version = "0.1.0"
 dependencies = [
@@ -1750,6 +1769,7 @@ dependencies = [
  "ckb-hash",
  "ckb-testtool",
  "k256",
+ "morph-script-common",
 ]
 
 [[package]]
