@@ -21,6 +21,7 @@ members = [
   "contracts/morph-state-type",
   "contracts/morph-factory-type",
   "contracts/morph-factory-succession",
+  "contracts/morph-factory-portable",
   "contracts/morph-factory-vault-lock",
   "contracts/morph-vault-lock",
   "contracts/morph-batch-lock",

@@ -20,3 +20,4 @@ ckb-std.workspace = true
 
 [features]
 research-succession = []
+research-portable = ["research-succession"]

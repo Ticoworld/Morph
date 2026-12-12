@@ -362,12 +362,23 @@ fn setup(
     Vec<(&'static str, TransactionView, u64)>,
     Vec<FactoryRight>,
 ) {
+    setup_with(succession, 67, [200_000_000_000, 400_000_000_000, 300_000_000_000])
+}
+
+fn setup_with(
+    succession: bool,
+    seed: u64,
+    quantities: [u128; 3],
+) -> (
+    FactoryFixture<OfflineContext>,
+    Vec<(&'static str, TransactionView, u64)>,
+    Vec<FactoryRight>,
+) {
     let duration = 20;
     let (mut f, active, manifest, points, opening) =
-        bound_fixture_with_programs(OfflineContext::new(67, None), duration, true, succession);
+        bound_fixture_with_programs(OfflineContext::new(seed, None), duration, true, succession);
     let (open, epoch) = opened(&mut f, &active, &manifest, &points, &opening, duration);
     let (rights1, root1) = claims([250_000_000_000, 350_000_000_000, 300_000_000_000]);
-    let quantities = [200_000_000_000, 400_000_000_000, 300_000_000_000];
     let (rights2, root2) = claims(quantities);
     let mut correction = cert_frame(
         &f,
@@ -634,3 +645,6 @@ fn factory_succession_vm_rejects_legacy_input_scripts() {
     }
     assert!(vm.verify_tx(&replacement, MAX_CYCLES).is_err());
 }
+
+#[path = "factory_portable.rs"]
+mod portable;

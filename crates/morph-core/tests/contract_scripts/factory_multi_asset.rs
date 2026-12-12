@@ -213,7 +213,9 @@ fn build_factory_profile_with_programs<C: BuildContext>(
     let id = derived_funding_anchor(&first, 0);
     let factory_type = deploy_contract(
         &mut template.context,
-        if succession {
+        if succession && std::env::var_os("MORPH_PORTABLE_FIXTURE").is_some() {
+            "morph-factory-portable"
+        } else if succession {
             "morph-factory-succession"
         } else {
             "morph-factory-type"
@@ -231,7 +233,9 @@ fn build_factory_profile_with_programs<C: BuildContext>(
     args.extend_from_slice(factory_type.calc_script_hash().as_slice());
     let factory_vault_lock = deploy_contract(
         &mut template.context,
-        if succession {
+        if succession && std::env::var_os("MORPH_PORTABLE_FIXTURE").is_some() {
+            "morph-factory-portable"
+        } else if succession {
             "morph-factory-succession"
         } else {
             "morph-factory-vault-lock"

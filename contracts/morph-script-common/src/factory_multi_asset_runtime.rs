@@ -1172,3 +1172,5 @@ fn verify_factory_external_contributions(
 
 #[cfg(feature = "research-succession")]
 pub mod succession;
+#[cfg(feature = "research-portable")]
+pub mod portable;

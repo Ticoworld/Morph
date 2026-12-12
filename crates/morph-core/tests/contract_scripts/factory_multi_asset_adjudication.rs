@@ -736,18 +736,30 @@ fn reduced_alice_transaction<C: BuildContext>(
     rights_before: [u128; 3],
     payout_capacity: u64,
 ) -> TransactionView {
+    reduced_alice_transaction_at(f, source_state, 0, rights_before, payout_capacity, None)
+}
+
+fn reduced_alice_transaction_at<C: BuildContext>(
+    f: &mut FactoryFixture<C>,
+    source_state: &TransactionView,
+    state_index: usize,
+    rights_before: [u128; 3],
+    payout_capacity: u64,
+    payout_override: Option<Script>,
+) -> TransactionView {
     let source = f.plan.source.clone();
     let points = f.plan.source_outpoints.clone();
     assert_eq!(source.vaults.len(), 1);
     assert_eq!(source.vaults[0].asset, VaultAsset::Ckb);
     assert_eq!(points.len(), 1);
-    let state_data = source_state.outputs_data().get(0).unwrap().raw_data();
+    let state_data = source_state.outputs_data().get(state_index).unwrap().raw_data();
     let before_state = factory::FactoryMultiAssetStateHeader::parse(&state_data).unwrap();
     let before = before_state.fields();
     let before_rights = right_records(rights_before);
     let mut after_rights = before_rights.clone();
     after_rights[0].quantity -= payout_capacity as u128;
     let mut retained = source.clone();
+    let payout_lock = payout_override.unwrap_or_else(|| f.template.locks[0].clone());
     let payout_reserve = 10_000_000_000u64;
     let payout_business = payout_capacity - payout_reserve;
     retained.vaults[0].value.reserve -= payout_reserve;
@@ -760,7 +772,7 @@ fn reduced_alice_transaction<C: BuildContext>(
             business_ckb: payout_business,
             amount: 0,
         },
-        lock_script: f.template.locks[0].as_slice().to_vec(),
+        lock_script: payout_lock.as_slice().to_vec(),
         output_index: 2,
     };
     let alice = &before_rights[0].id;
@@ -799,7 +811,7 @@ fn reduced_alice_transaction<C: BuildContext>(
         materialisation: None,
     };
     plan.old_state.tx_hash = source_state.hash().unpack();
-    plan.old_state.index = 0;
+    plan.old_state.index = state_index as u32;
     plan.set_locality_digest().unwrap();
     let phase_bytes = phase_context(&before_state);
     plan.encode_unsigned()
@@ -823,7 +835,7 @@ fn reduced_alice_transaction<C: BuildContext>(
     let (fee, fee_lock, fee_deps) =
         create_fee_input(&mut f.template.context, &fee_key, 100_000_000_000);
     let draft = f.template.context.complete_tx(build_reduced_release_body(
-        point(source_state, 0),
+        point(source_state, state_index),
         vault_point,
         fee,
         CELL_CAPACITY,
@@ -833,7 +845,7 @@ fn reduced_alice_transaction<C: BuildContext>(
         retained.vaults[0].value.capacity().unwrap(),
         f.factory_vault_lock.clone(),
         payout.value.capacity().unwrap(),
-        f.template.locks[0].clone(),
+        payout_lock,
         100_000_000_000 - 5_000_000,
         fee_lock,
         fee_deps,
