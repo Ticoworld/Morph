@@ -11,6 +11,7 @@
 pub mod backend;
 pub mod bridge;
 pub mod conditional;
+pub mod experimental_ownership;
 pub mod factory_backend;
 pub mod factory_dispute;
 pub mod factory_multi_asset;
@@ -32,6 +33,7 @@ pub mod validation;
 pub use backend::*;
 pub use bridge::*;
 pub use conditional::*;
+pub use experimental_ownership::*;
 pub use factory_backend::*;
 pub use factory_dispute::*;
 pub use factory_multi_asset::*;

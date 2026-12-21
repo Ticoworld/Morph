@@ -6,7 +6,48 @@ use crate::{
     FactorySignatureWitness, Result, ScriptError, blake2b256, read_u16, read_u32, read_u64,
     write_u16, write_u64,
 };
+use alloc::vec;
+use alloc::vec::Vec;
 pub const FACTORY_MULTI_ASSET_STATE_HEADER_LEN: usize = 306;
+pub const FACTORY_MULTI_ASSET_STATE_ECONOMIC_LEN: usize = 346;
+pub const FACTORY_MULTI_ASSET_STATE_OWNERSHIP_LEN: usize = 386;
+pub const FACTORY_MULTI_ASSET_STATE_CLAIM_REGISTRY_LEN: usize = 395;
+pub const FACTORY_ECONOMIC_ROOT_MAGIC: &[u8; 8] = b"MORPHER!";
+pub const FACTORY_OWNERSHIP_ROOT_MAGIC: &[u8; 8] = b"MORPHOR!";
+pub const FACTORY_CLAIM_REGISTRY_MAGIC: &[u8; 8] = b"MORPHRG!";
+pub const FACTORY_CLAIM_RECOVERY_MAGIC: &[u8; 8] = b"MORPHCR!";
+pub const FACTORY_CLAIM_RECOVERY_LEN: usize = 383;
+pub const FACTORY_OWNERSHIP_CLAIM_RECOVERY_MAGIC: &[u8; 8] = b"MORPHOC!";
+pub const FACTORY_OWNERSHIP_CLAIM_RECOVERY_LEN: usize = 447;
+pub const FACTORY_CLAIM_REGISTRY_RECOVERY_MAGIC: &[u8; 8] = b"MORPHMR!";
+pub const FACTORY_ECONOMIC_DOMAIN_RECOVERY_MAGIC: &[u8; 8] = b"MORPHED!";
+pub const FACTORY_ECONOMIC_DOMAIN_TRANSFER_MAGIC: &[u8; 8] = b"MORPHTR!";
+pub const FACTORY_ECONOMIC_DOMAIN_CELL_MAGIC: &[u8; 8] = b"MORPHDM!";
+pub const FACTORY_ECONOMIC_DOMAIN_CELL_LEN: usize = 8 + 32 + 32 + 8;
+pub const FACTORY_CLAIM_REGISTRY_RECOVERY_LEN: usize = 1069;
+pub const FACTORY_CLAIM_REGISTRY_MAX: usize = 3;
+pub const FACTORY_CLAIM_REGISTRY_RECORD_LEN: usize = 113;
+pub const FACTORY_CLAIM_REGISTRY_HEADER_LEN: usize = 3;
+pub const FACTORY_CLAIM_REGISTRY_BYTES_LEN: usize = FACTORY_CLAIM_REGISTRY_HEADER_LEN
+    + FACTORY_CLAIM_REGISTRY_MAX * FACTORY_CLAIM_REGISTRY_RECORD_LEN;
+pub const FACTORY_CLAIM_REGISTRY_DOMAIN: &[u8] = b"CKB_MORPH_FACTORY_CLAIM_REGISTRY_V1";
+pub const FACTORY_CLAIM_EXCHANGE_MAGIC: &[u8; 8] = b"MORPHXCH";
+pub const FACTORY_CLAIM_EXCHANGE_WITNESS_LEN: usize = 2492;
+pub const FACTORY_ECONOMIC_POLICY_DOMAIN: &[u8] = b"CKB_MORPH_FACTORY_ECONOMIC_POLICY_V1";
+pub const FACTORY_ECONOMIC_POLICY_TERMS_MAGIC: &[u8; 8] = b"MORPHPLY";
+pub const FACTORY_ECONOMIC_POLICY_TERMS_LEN: usize = 64;
+pub const FACTORY_POLICY_CLAIM_EXCHANGE_MAGIC: &[u8; 8] = b"MORPHPX!";
+pub const FACTORY_POLICY_CLAIM_EXCHANGE_WITNESS_LEN: usize = 2492;
+pub const FACTORY_POLICY_CLAIM_EXCHANGE_OWNER_DOMAIN: &[u8] =
+    b"CKB_MORPH_FACTORY_POLICY_CLAIM_EXCHANGE_OWNER_V1";
+pub const FACTORY_POLICY_BATCH_EXCHANGE_MAGIC: &[u8; 8] = b"MORPHBEX";
+pub const FACTORY_POLICY_BATCH_EXCHANGE_WITNESS_LEN: usize = 2812;
+pub const FACTORY_POLICY_BATCH_EXCHANGE_OWNER_DOMAIN: &[u8] =
+    b"CKB_MORPH_FACTORY_POLICY_BATCH_EXCHANGE_OWNER_V1";
+pub const FACTORY_POLICY_BATCH_JOINT_SETTLEMENT_FLAG: u16 = 2;
+pub const FACTORY_POLICY_BATCH_MAX_TRADES: usize = 2;
+pub const FACTORY_CLAIM_EXCHANGE_OWNER_SIGNATURE_LEN: usize = 64;
+pub const FACTORY_RETIREMENT_MAGIC: &[u8; 8] = b"MORPHRT!";
 pub const FACTORY_MULTI_ASSET_STATE_LAYOUT_VERSION: u16 = 2;
 pub const FACTORY_MULTI_ASSET_STATE_DOMAIN: &[u8] = b"CKB_MORPH_FACTORY_MULTI_ASSET_STATE_V1";
 pub const FACTORY_MULTI_ASSET_UPDATE_DOMAIN: &[u8] = b"CKB_MORPH_FACTORY_MULTI_ASSET_UPDATE_V1";
@@ -83,19 +124,526 @@ impl FactoryMultiAssetHeaderFields {
         FactoryMultiAssetStateHeader::parse(&raw)?;
         Ok(raw)
     }
+
+    pub fn encode_with_economic_root(&self, root: &[u8; 32]) -> Result<Vec<u8>> {
+        let base = self.encode()?;
+        let mut raw = Vec::with_capacity(FACTORY_MULTI_ASSET_STATE_ECONOMIC_LEN);
+        raw.extend_from_slice(&base);
+        raw.extend_from_slice(FACTORY_ECONOMIC_ROOT_MAGIC);
+        raw.extend_from_slice(root);
+        FactoryMultiAssetStateHeader::parse(&raw)?;
+        Ok(raw)
+    }
+
+    pub fn encode_with_ownership_root(
+        &self,
+        economic_root: &[u8; 32],
+        ownership_root: &[u8; 32],
+    ) -> Result<Vec<u8>> {
+        let mut raw = self.encode_with_economic_root(economic_root)?;
+        raw.extend_from_slice(FACTORY_OWNERSHIP_ROOT_MAGIC);
+        raw.extend_from_slice(ownership_root);
+        FactoryMultiAssetStateHeader::parse(&raw)?;
+        Ok(raw)
+    }
+
+    pub fn encode_with_claim_registry(
+        &self,
+        economic_root: &[u8; 32],
+        registry_root: &[u8; 32],
+        outstanding: u64,
+        count: u8,
+    ) -> Result<Vec<u8>> {
+        if usize::from(count) > FACTORY_CLAIM_REGISTRY_MAX {
+            return mismatch();
+        }
+        let mut raw = self.encode_with_economic_root(economic_root)?;
+        raw.extend_from_slice(FACTORY_CLAIM_REGISTRY_MAGIC);
+        raw.extend_from_slice(registry_root);
+        raw.extend_from_slice(&outstanding.to_le_bytes());
+        raw.push(count);
+        FactoryMultiAssetStateHeader::parse(&raw)?;
+        Ok(raw)
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FactoryMultiAssetStateHeader<'a> {
     raw: &'a [u8],
     phase: FactoryPhase,
 }
+
+pub struct FactoryClaimRecoveryWitness<'a> {
+    raw: &'a [u8],
+}
+
+pub struct FactoryOwnershipClaimRecoveryWitness<'a> {
+    raw: &'a [u8],
+}
+
+pub struct FactoryClaimRegistryRecoveryWitness<'a> {
+    raw: &'a [u8],
+}
+
+pub struct FactoryClaimExchangeWitness<'a> {
+    raw: &'a [u8],
+}
+
+pub struct FactoryPolicyClaimExchangeWitness<'a> {
+    raw: &'a [u8],
+}
+
+pub struct FactoryPolicyBatchExchangeWitness<'a> {
+    raw: &'a [u8],
+}
+
+#[derive(Clone, Copy)]
+pub struct FactoryClaimRegistry<'a> {
+    raw: &'a [u8],
+    count: usize,
+}
+
+impl<'a> FactoryClaimRegistry<'a> {
+    pub fn parse(raw: &'a [u8]) -> Result<Self> {
+        if raw.len() != FACTORY_CLAIM_REGISTRY_BYTES_LEN || read_u16(raw, 0) != 1 {
+            return mismatch();
+        }
+        let count = raw[2] as usize;
+        if count > FACTORY_CLAIM_REGISTRY_MAX {
+            return mismatch();
+        }
+        let mut previous = [0; 32];
+        let mut aggregate = 0u64;
+        for index in 0..FACTORY_CLAIM_REGISTRY_MAX {
+            let record = &raw[FACTORY_CLAIM_REGISTRY_HEADER_LEN
+                + index * FACTORY_CLAIM_REGISTRY_RECORD_LEN
+                ..FACTORY_CLAIM_REGISTRY_HEADER_LEN
+                    + (index + 1) * FACTORY_CLAIM_REGISTRY_RECORD_LEN];
+            if index >= count {
+                if record.iter().any(|byte| *byte != 0) {
+                    return mismatch();
+                }
+                continue;
+            }
+            let id = &record[..32];
+            if id.iter().all(|byte| *byte == 0)
+                || (index != 0 && id <= previous.as_slice())
+                || record[32..64].iter().all(|byte| *byte == 0)
+                || record[64..97].iter().all(|byte| *byte == 0)
+            {
+                return mismatch();
+            }
+            previous.copy_from_slice(id);
+            let amount = read_u64(record, 97);
+            let settled = read_u64(record, 105);
+            if amount == 0 || settled > amount {
+                return mismatch();
+            }
+            aggregate = aggregate
+                .checked_add(amount - settled)
+                .ok_or(ScriptError::MultiAssetEncoding)?;
+        }
+        let _ = aggregate;
+        Ok(Self { raw, count })
+    }
+
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    pub fn record(&self, index: usize) -> Result<&'a [u8]> {
+        if index >= self.count {
+            return mismatch();
+        }
+        let start = FACTORY_CLAIM_REGISTRY_HEADER_LEN + index * FACTORY_CLAIM_REGISTRY_RECORD_LEN;
+        Ok(&self.raw[start..start + FACTORY_CLAIM_REGISTRY_RECORD_LEN])
+    }
+
+    pub fn aggregate(&self) -> Result<u64> {
+        let mut total = 0u64;
+        for index in 0..self.count {
+            let record = self.record(index)?;
+            total = total
+                .checked_add(read_u64(record, 97) - read_u64(record, 105))
+                .ok_or(ScriptError::MultiAssetEncoding)?;
+        }
+        Ok(total)
+    }
+
+    pub fn commitment(&self) -> [u8; 32] {
+        blake2b256(&[FACTORY_CLAIM_REGISTRY_DOMAIN, self.raw])
+    }
+}
+
+pub fn claim_registry_commitment(raw: &[u8]) -> Result<[u8; 32]> {
+    Ok(FactoryClaimRegistry::parse(raw)?.commitment())
+}
+
+pub fn encode_claim_registry(
+    records: &[[u8; FACTORY_CLAIM_REGISTRY_RECORD_LEN]],
+) -> Result<Vec<u8>> {
+    if records.len() > FACTORY_CLAIM_REGISTRY_MAX {
+        return mismatch();
+    }
+    let mut raw = vec![0; FACTORY_CLAIM_REGISTRY_BYTES_LEN];
+    write_u16(&mut raw, 0, 1);
+    raw[2] = records.len() as u8;
+    for (index, record) in records.iter().enumerate() {
+        let start = FACTORY_CLAIM_REGISTRY_HEADER_LEN + index * FACTORY_CLAIM_REGISTRY_RECORD_LEN;
+        raw[start..start + FACTORY_CLAIM_REGISTRY_RECORD_LEN].copy_from_slice(record);
+    }
+    FactoryClaimRegistry::parse(&raw)?;
+    Ok(raw)
+}
+
+impl<'a> FactoryClaimRegistryRecoveryWitness<'a> {
+    pub fn parse(raw: &'a [u8]) -> Result<Self> {
+        if raw.len() != FACTORY_CLAIM_REGISTRY_RECOVERY_LEN
+            || (!raw.starts_with(FACTORY_CLAIM_REGISTRY_RECOVERY_MAGIC)
+                && !raw.starts_with(FACTORY_ECONOMIC_DOMAIN_RECOVERY_MAGIC)
+                && !raw.starts_with(FACTORY_ECONOMIC_DOMAIN_TRANSFER_MAGIC))
+            || read_u16(raw, 8) != 1
+            || read_u16(raw, 10) != 0
+            || read_u16(raw, 12) as usize >= FACTORY_CLAIM_REGISTRY_MAX
+            || raw[14..46].iter().all(|byte| *byte == 0)
+            || raw[46..79].iter().all(|byte| *byte == 0)
+            || raw[143..175].iter().all(|byte| *byte == 0)
+        {
+            return mismatch();
+        }
+        FactoryClaimRegistry::parse(&raw[183..525])?;
+        FactoryClaimRegistry::parse(&raw[525..867])?;
+        MultiAssetVaultManifest::parse(&raw[867..968])?;
+        MultiAssetVaultManifest::parse(&raw[968..1069])?;
+        Ok(Self { raw })
+    }
+
+    pub fn beneficiary_index(&self) -> usize {
+        read_u16(self.raw, 12) as usize
+    }
+    pub fn beneficiary_lock_hash(&self) -> &'a [u8] {
+        &self.raw[14..46]
+    }
+    pub fn beneficiary_pubkey(&self) -> &'a [u8] {
+        &self.raw[46..79]
+    }
+    pub fn signature(&self) -> &'a [u8] {
+        &self.raw[79..143]
+    }
+    pub fn economic_root(&self) -> &'a [u8] {
+        &self.raw[143..175]
+    }
+    pub fn amount(&self) -> u64 {
+        read_u64(self.raw, 175)
+    }
+    pub fn old_registry(&self) -> FactoryClaimRegistry<'a> {
+        FactoryClaimRegistry::parse(&self.raw[183..525]).unwrap()
+    }
+    pub fn new_registry(&self) -> FactoryClaimRegistry<'a> {
+        FactoryClaimRegistry::parse(&self.raw[525..867]).unwrap()
+    }
+    pub fn old_manifest(&self) -> MultiAssetVaultManifest<'a> {
+        MultiAssetVaultManifest::parse(&self.raw[867..968]).unwrap()
+    }
+    pub fn new_manifest(&self) -> MultiAssetVaultManifest<'a> {
+        MultiAssetVaultManifest::parse(&self.raw[968..1069]).unwrap()
+    }
+}
+
+impl<'a> FactoryClaimExchangeWitness<'a> {
+    pub fn parse(raw: &'a [u8]) -> Result<Self> {
+        if raw.len() != FACTORY_CLAIM_EXCHANGE_WITNESS_LEN
+            || &raw[..8] != FACTORY_CLAIM_EXCHANGE_MAGIC
+            || read_u16(raw, 8) != 1
+            || read_u16(raw, 10) != 0
+        {
+            return mismatch();
+        }
+        for start in [12, 354, 696, 1038] {
+            FactoryClaimRegistry::parse(&raw[start..start + FACTORY_CLAIM_REGISTRY_BYTES_LEN])?;
+        }
+        MultiAssetVaultManifest::parse(&raw[1380..1481])?;
+        MultiAssetVaultManifest::parse(&raw[1481..1582])?;
+        FactorySignatureWitness::parse(&raw[1582..1973])?;
+        FactorySignatureWitness::parse(&raw[1973..2364])?;
+        Ok(Self { raw })
+    }
+
+    pub fn registry_a_old(&self) -> FactoryClaimRegistry<'a> {
+        FactoryClaimRegistry::parse(&self.raw[12..354]).unwrap()
+    }
+    pub fn registry_a_new(&self) -> FactoryClaimRegistry<'a> {
+        FactoryClaimRegistry::parse(&self.raw[354..696]).unwrap()
+    }
+    pub fn registry_b_old(&self) -> FactoryClaimRegistry<'a> {
+        FactoryClaimRegistry::parse(&self.raw[696..1038]).unwrap()
+    }
+    pub fn registry_b_new(&self) -> FactoryClaimRegistry<'a> {
+        FactoryClaimRegistry::parse(&self.raw[1038..1380]).unwrap()
+    }
+    pub fn governance_a(&self) -> FactorySignatureWitness<'a> {
+        FactorySignatureWitness::parse(&self.raw[1582..1973]).unwrap()
+    }
+    pub fn governance_b(&self) -> FactorySignatureWitness<'a> {
+        FactorySignatureWitness::parse(&self.raw[1973..2364]).unwrap()
+    }
+    pub fn owner_a_signature(&self) -> &'a [u8] {
+        &self.raw[2364..2428]
+    }
+    pub fn owner_b_signature(&self) -> &'a [u8] {
+        &self.raw[2428..2492]
+    }
+    pub fn manifest_a(&self) -> MultiAssetVaultManifest<'a> {
+        MultiAssetVaultManifest::parse(&self.raw[1380..1481]).unwrap()
+    }
+    pub fn manifest_b(&self) -> MultiAssetVaultManifest<'a> {
+        MultiAssetVaultManifest::parse(&self.raw[1481..1582]).unwrap()
+    }
+}
+
+impl<'a> FactoryPolicyClaimExchangeWitness<'a> {
+    pub fn parse(raw: &'a [u8]) -> Result<Self> {
+        if raw.len() != FACTORY_POLICY_CLAIM_EXCHANGE_WITNESS_LEN
+            || &raw[..8] != FACTORY_POLICY_CLAIM_EXCHANGE_MAGIC
+            || read_u16(raw, 8) != 1
+            || read_u16(raw, 10) != 0
+            || raw[1646..1973].iter().any(|byte| *byte != 0)
+            || raw[2037..2364].iter().any(|byte| *byte != 0)
+        {
+            return mismatch();
+        }
+        for start in [12, 354, 696, 1038] {
+            FactoryClaimRegistry::parse(&raw[start..start + FACTORY_CLAIM_REGISTRY_BYTES_LEN])?;
+        }
+        MultiAssetVaultManifest::parse(&raw[1380..1481])?;
+        MultiAssetVaultManifest::parse(&raw[1481..1582])?;
+        for policy in [&raw[1582..1646], &raw[1973..2037]] {
+            if policy.len() != FACTORY_ECONOMIC_POLICY_TERMS_LEN
+                || &policy[..8] != FACTORY_ECONOMIC_POLICY_TERMS_MAGIC
+                || read_u16(policy, 8) != 1
+                || read_u16(policy, 10) != 1
+                || read_u64(policy, 12) == 0
+                || policy[20..52].iter().all(|byte| *byte == 0)
+                || read_u64(policy, 52) == 0
+                || policy[60..64].iter().any(|byte| *byte != 0)
+            {
+                return mismatch();
+            }
+        }
+        Ok(Self { raw })
+    }
+    pub fn registry_a_old(&self) -> FactoryClaimRegistry<'a> {
+        FactoryClaimRegistry::parse(&self.raw[12..354]).unwrap()
+    }
+    pub fn registry_a_new(&self) -> FactoryClaimRegistry<'a> {
+        FactoryClaimRegistry::parse(&self.raw[354..696]).unwrap()
+    }
+    pub fn registry_b_old(&self) -> FactoryClaimRegistry<'a> {
+        FactoryClaimRegistry::parse(&self.raw[696..1038]).unwrap()
+    }
+    pub fn registry_b_new(&self) -> FactoryClaimRegistry<'a> {
+        FactoryClaimRegistry::parse(&self.raw[1038..1380]).unwrap()
+    }
+    pub fn manifest_a(&self) -> MultiAssetVaultManifest<'a> {
+        MultiAssetVaultManifest::parse(&self.raw[1380..1481]).unwrap()
+    }
+    pub fn manifest_b(&self) -> MultiAssetVaultManifest<'a> {
+        MultiAssetVaultManifest::parse(&self.raw[1481..1582]).unwrap()
+    }
+    pub fn policy_a(&self) -> &'a [u8] {
+        &self.raw[1582..1646]
+    }
+    pub fn policy_b(&self) -> &'a [u8] {
+        &self.raw[1973..2037]
+    }
+    pub fn owner_a_signature(&self) -> &'a [u8] {
+        &self.raw[2364..2428]
+    }
+    pub fn owner_b_signature(&self) -> &'a [u8] {
+        &self.raw[2428..2492]
+    }
+}
+
+impl<'a> FactoryPolicyBatchExchangeWitness<'a> {
+    pub fn parse(raw: &'a [u8]) -> Result<Self> {
+        if raw.len() != FACTORY_POLICY_BATCH_EXCHANGE_WITNESS_LEN
+            || &raw[..8] != FACTORY_POLICY_BATCH_EXCHANGE_MAGIC
+            || read_u16(raw, 8) != 1
+            || !matches!(
+                read_u16(raw, 10),
+                0 | FACTORY_POLICY_BATCH_JOINT_SETTLEMENT_FLAG
+            )
+            || raw[1646..1973].iter().any(|byte| *byte != 0)
+            || raw[2037..2364].iter().any(|byte| *byte != 0)
+            || raw[2620..].iter().any(|byte| *byte != 0)
+        {
+            return mismatch();
+        }
+        for start in [12, 354, 696, 1038] {
+            FactoryClaimRegistry::parse(&raw[start..start + FACTORY_CLAIM_REGISTRY_BYTES_LEN])?;
+        }
+        MultiAssetVaultManifest::parse(&raw[1380..1481])?;
+        MultiAssetVaultManifest::parse(&raw[1481..1582])?;
+        for policy in [&raw[1582..1646], &raw[1973..2037]] {
+            if policy.len() != FACTORY_ECONOMIC_POLICY_TERMS_LEN
+                || &policy[..8] != FACTORY_ECONOMIC_POLICY_TERMS_MAGIC
+                || read_u16(policy, 8) != 1
+                || read_u16(policy, 10) != 1
+                || read_u64(policy, 12) == 0
+                || policy[20..52].iter().all(|byte| *byte == 0)
+                || read_u64(policy, 52) == 0
+                || policy[60..64].iter().any(|byte| *byte != 0)
+            {
+                return mismatch();
+            }
+        }
+        Ok(Self { raw })
+    }
+    pub fn registry_a_old(&self) -> FactoryClaimRegistry<'a> {
+        FactoryClaimRegistry::parse(&self.raw[12..354]).unwrap()
+    }
+    pub fn registry_a_new(&self) -> FactoryClaimRegistry<'a> {
+        FactoryClaimRegistry::parse(&self.raw[354..696]).unwrap()
+    }
+    pub fn registry_b_old(&self) -> FactoryClaimRegistry<'a> {
+        FactoryClaimRegistry::parse(&self.raw[696..1038]).unwrap()
+    }
+    pub fn registry_b_new(&self) -> FactoryClaimRegistry<'a> {
+        FactoryClaimRegistry::parse(&self.raw[1038..1380]).unwrap()
+    }
+    pub fn manifest_a(&self) -> MultiAssetVaultManifest<'a> {
+        MultiAssetVaultManifest::parse(&self.raw[1380..1481]).unwrap()
+    }
+    pub fn manifest_b(&self) -> MultiAssetVaultManifest<'a> {
+        MultiAssetVaultManifest::parse(&self.raw[1481..1582]).unwrap()
+    }
+    pub fn policy_a(&self) -> &'a [u8] {
+        &self.raw[1582..1646]
+    }
+    pub fn policy_b(&self) -> &'a [u8] {
+        &self.raw[1973..2037]
+    }
+    pub fn is_joint_settlement(&self) -> bool {
+        read_u16(self.raw, 10) == FACTORY_POLICY_BATCH_JOINT_SETTLEMENT_FLAG
+    }
+    pub fn owner_signature(&self, index: usize) -> Result<&'a [u8]> {
+        if index >= FACTORY_POLICY_BATCH_MAX_TRADES * 2 {
+            return mismatch();
+        }
+        let start = 2364 + index * FACTORY_CLAIM_EXCHANGE_OWNER_SIGNATURE_LEN;
+        Ok(&self.raw[start..start + FACTORY_CLAIM_EXCHANGE_OWNER_SIGNATURE_LEN])
+    }
+}
+
+impl<'a> FactoryOwnershipClaimRecoveryWitness<'a> {
+    pub fn parse(raw: &'a [u8]) -> Result<Self> {
+        if raw.len() != FACTORY_OWNERSHIP_CLAIM_RECOVERY_LEN
+            || &raw[..8] != FACTORY_OWNERSHIP_CLAIM_RECOVERY_MAGIC
+            || read_u16(raw, 8) != 1
+            || read_u16(raw, 10) != 0
+            || raw[141..173].iter().all(|byte| *byte == 0)
+            || raw[383..415].iter().all(|byte| *byte == 0)
+            || raw[415..447].iter().any(|byte| *byte != 0)
+        {
+            return mismatch();
+        }
+        crate::multi_asset::MultiAssetVaultManifest::parse(&raw[181..282])?;
+        crate::multi_asset::MultiAssetVaultManifest::parse(&raw[282..383])?;
+        Ok(Self { raw })
+    }
+    pub fn beneficiary_lock_hash(&self) -> &'a [u8] {
+        &self.raw[12..44]
+    }
+    pub fn beneficiary_pubkey(&self) -> &'a [u8] {
+        &self.raw[44..77]
+    }
+    pub fn signature(&self) -> &'a [u8] {
+        &self.raw[77..141]
+    }
+    pub fn economic_root(&self) -> &'a [u8] {
+        &self.raw[141..173]
+    }
+    pub fn amount(&self) -> u64 {
+        read_u64(self.raw, 173)
+    }
+    pub fn old_manifest(&self) -> MultiAssetVaultManifest<'a> {
+        MultiAssetVaultManifest::parse(&self.raw[181..282]).unwrap()
+    }
+    pub fn new_manifest(&self) -> MultiAssetVaultManifest<'a> {
+        MultiAssetVaultManifest::parse(&self.raw[282..383]).unwrap()
+    }
+    pub fn old_ownership_root(&self) -> &'a [u8] {
+        &self.raw[383..415]
+    }
+    pub fn new_ownership_root(&self) -> &'a [u8] {
+        &self.raw[415..447]
+    }
+}
+
+impl<'a> FactoryClaimRecoveryWitness<'a> {
+    pub fn parse(raw: &'a [u8]) -> Result<Self> {
+        if raw.len() != FACTORY_CLAIM_RECOVERY_LEN
+            || &raw[..8] != FACTORY_CLAIM_RECOVERY_MAGIC
+            || read_u16(raw, 8) != 1
+            || read_u16(raw, 10) != 0
+            || raw[12..44].iter().all(|byte| *byte == 0)
+            || raw[141..173].iter().all(|byte| *byte == 0)
+        {
+            return mismatch();
+        }
+        crate::multi_asset::MultiAssetVaultManifest::parse(&raw[181..282])?;
+        crate::multi_asset::MultiAssetVaultManifest::parse(&raw[282..383])?;
+        Ok(Self { raw })
+    }
+    pub fn beneficiary_lock_hash(&self) -> &'a [u8] {
+        &self.raw[12..44]
+    }
+    pub fn beneficiary_pubkey(&self) -> &'a [u8] {
+        &self.raw[44..77]
+    }
+    pub fn signature(&self) -> &'a [u8] {
+        &self.raw[77..141]
+    }
+    pub fn economic_root(&self) -> &'a [u8] {
+        &self.raw[141..173]
+    }
+    pub fn amount(&self) -> u64 {
+        read_u64(self.raw, 173)
+    }
+    pub fn old_manifest(&self) -> MultiAssetVaultManifest<'a> {
+        MultiAssetVaultManifest::parse(&self.raw[181..282]).unwrap()
+    }
+    pub fn new_manifest(&self) -> MultiAssetVaultManifest<'a> {
+        MultiAssetVaultManifest::parse(&self.raw[282..383]).unwrap()
+    }
+}
 impl<'a> FactoryMultiAssetStateHeader<'a> {
     pub fn parse(raw: &'a [u8]) -> Result<Self> {
-        if raw.len() != 306
+        if (raw.len() != FACTORY_MULTI_ASSET_STATE_HEADER_LEN
+            && raw.len() != FACTORY_MULTI_ASSET_STATE_ECONOMIC_LEN
+            && raw.len() != FACTORY_MULTI_ASSET_STATE_OWNERSHIP_LEN
+            && raw.len() != FACTORY_MULTI_ASSET_STATE_CLAIM_REGISTRY_LEN)
             || read_u16(raw, 0) != 1
             || read_u16(raw, 34) != 1
             || read_u16(raw, 236) != 2
             || !(1..=8).contains(&read_u16(raw, 302))
+        {
+            return mismatch();
+        }
+        if raw.len() == FACTORY_MULTI_ASSET_STATE_ECONOMIC_LEN
+            && (&raw[306..314] != FACTORY_ECONOMIC_ROOT_MAGIC
+                || raw[314..346].iter().all(|byte| *byte == 0))
+        {
+            return mismatch();
+        }
+        if raw.len() == FACTORY_MULTI_ASSET_STATE_OWNERSHIP_LEN
+            && (&raw[346..354] != FACTORY_OWNERSHIP_ROOT_MAGIC)
+        {
+            return mismatch();
+        }
+        if raw.len() == FACTORY_MULTI_ASSET_STATE_CLAIM_REGISTRY_LEN
+            && (&raw[346..354] != FACTORY_CLAIM_REGISTRY_MAGIC
+                || raw[354..386].iter().all(|byte| *byte == 0)
+                || raw[394] as usize > FACTORY_CLAIM_REGISTRY_MAX)
         {
             return mismatch();
         }
@@ -119,6 +667,27 @@ impl<'a> FactoryMultiAssetStateHeader<'a> {
     }
     pub fn as_bytes(&self) -> &'a [u8] {
         self.raw
+    }
+    pub fn economic_root(&self) -> Option<&'a [u8]> {
+        (self.raw.len() == FACTORY_MULTI_ASSET_STATE_ECONOMIC_LEN
+            || self.raw.len() == FACTORY_MULTI_ASSET_STATE_OWNERSHIP_LEN
+            || self.raw.len() == FACTORY_MULTI_ASSET_STATE_CLAIM_REGISTRY_LEN)
+            .then(|| &self.raw[314..346])
+    }
+    pub fn ownership_root(&self) -> Option<&'a [u8]> {
+        (self.raw.len() == FACTORY_MULTI_ASSET_STATE_OWNERSHIP_LEN).then(|| &self.raw[354..386])
+    }
+    pub fn claim_registry_root(&self) -> Option<&'a [u8]> {
+        (self.raw.len() == FACTORY_MULTI_ASSET_STATE_CLAIM_REGISTRY_LEN)
+            .then(|| &self.raw[354..386])
+    }
+    pub fn claim_registry_outstanding(&self) -> Option<u64> {
+        (self.raw.len() == FACTORY_MULTI_ASSET_STATE_CLAIM_REGISTRY_LEN)
+            .then(|| read_u64(self.raw, 386))
+    }
+    pub fn claim_registry_count(&self) -> Option<usize> {
+        (self.raw.len() == FACTORY_MULTI_ASSET_STATE_CLAIM_REGISTRY_LEN)
+            .then(|| self.raw[394] as usize)
     }
     pub fn chain_id(&self) -> &'a [u8] {
         &self.raw[2..34]
@@ -179,9 +748,22 @@ impl<'a> FactoryMultiAssetStateHeader<'a> {
         self.outpoint_root() != [0; 32]
     }
     pub fn same_identity(&self, next: &Self) -> bool {
-        self.raw[..68] == next.raw[..68]
+        self.raw.len() == next.raw.len()
+            && self.raw[..68] == next.raw[..68]
             && self.raw[108..140] == next.raw[108..140]
             && self.raw[204..238] == next.raw[204..238]
+            && self.economic_root() == next.economic_root()
+            && self.ownership_root() == next.ownership_root()
+            && self.claim_registry_root() == next.claim_registry_root()
+            && self.claim_registry_outstanding() == next.claim_registry_outstanding()
+            && self.claim_registry_count() == next.claim_registry_count()
+    }
+    pub fn same_identity_without_ownership_root(&self, next: &Self) -> bool {
+        self.raw.len() == next.raw.len()
+            && self.raw[..68] == next.raw[..68]
+            && self.raw[108..140] == next.raw[108..140]
+            && self.raw[204..238] == next.raw[204..238]
+            && self.economic_root() == next.economic_root()
     }
     pub fn is_activation_to(&self, next: &Self) -> bool {
         !self.vaults_are_bound()

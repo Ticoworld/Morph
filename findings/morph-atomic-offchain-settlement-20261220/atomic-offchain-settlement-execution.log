@@ -1,0 +1,15 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.45s
+     Running tests/contract_scripts.rs (target/debug/deps/contract_scripts-c78bfef800c5b179)
+
+running 1 test
+multi-asset funding vaults=1 cycles=4823426 bytes=1958
+multi-asset activation vaults=1 cycles=276297
+multi-asset publication vaults=1 cycles=4930192
+multi-asset funding vaults=1 cycles=4955706 bytes=1958
+multi-asset activation vaults=1 cycles=276297
+multi-asset publication vaults=1 cycles=4974905
+cross_factory_economic_dispute selected_a=PASS selected_b=PASS joint_settlement=PASS joint_cycles=19739676 bob_recovery=PASS alice_recovery=PASS unrelated_a_recovery=PASS unrelated_b_recovery=PASS retirement_a=PASS retirement_b=PASS bob_cycles=2759488 alice_cycles=2732831 unrelated_a_cycles=2743725 unrelated_b_cycles=2748698 retirement_a_cycles=5905080 retirement_b_cycles=5877340 backing_a=25_CKB backing_b=35_CKB accounted=60_CKB governance_after_selection=UNSUPPORTED
+test multi_asset::factory::factory_cross_roster_economic_dispute_recovers_both_exchanged_and_unrelated_claims ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 133 filtered out; finished in 1.51s
+

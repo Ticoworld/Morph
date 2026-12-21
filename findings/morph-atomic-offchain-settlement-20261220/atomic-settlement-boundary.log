@@ -1,0 +1,9 @@
+# Atomic off-chain settlement execution evidence
+
+branch=research/cross-factory-economic-recovery
+base_checkpoint=a4f6e6b
+independent_selection=PASS
+independent_recovery=PASS
+cross_factory_atomic_commit=UNQUALIFIED
+shared_commitment_vm_path=UNIMPLEMENTED
+full_regression_reference=134_tests

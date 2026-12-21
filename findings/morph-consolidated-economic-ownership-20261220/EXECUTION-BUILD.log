@@ -1,0 +1,70 @@
+   Compiling typenum v1.20.1
+   Compiling subtle v2.6.1
+   Compiling zeroize v1.8.2
+   Compiling rand_core v0.10.1
+   Compiling cmov v0.5.4
+   Compiling version_check v0.9.5
+   Compiling autocfg v1.5.1
+   Compiling const-oid v0.10.2
+   Compiling ctutils v0.4.8
+   Compiling proc-macro2 v1.0.106
+   Compiling unicode-ident v1.0.24
+   Compiling quote v1.0.45
+   Compiling cpubits v0.1.1
+   Compiling ff v0.14.0
+   Compiling cfg-if v1.0.4
+   Compiling generic-array v0.14.9
+   Compiling num-traits v0.2.19
+   Compiling group v0.14.0
+   Compiling der v0.8.3
+   Compiling base16ct v1.0.0
+   Compiling hybrid-array v0.4.15
+   Compiling proc-macro2-diagnostics v0.10.1
+   Compiling find-msvc-tools v0.1.9
+   Compiling shlex v2.0.1
+   Compiling heck v0.5.0
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling sec1 v0.8.1
+   Compiling cc v1.2.63
+   Compiling blake2b-ref v0.3.1
+   Compiling syn v2.0.117
+   Compiling bytes v1.11.1
+   Compiling seq-macro v0.3.6
+   Compiling digest v0.11.3
+   Compiling crypto-bigint v0.7.10
+   Compiling ckb-hash v1.1.1
+   Compiling hmac v0.13.0
+   Compiling signature v3.0.0
+   Compiling molecule v0.9.2 (/mnt/c/Users/timot/Desktop/2026/CKB/QuotaCell-Research/Morph/research-current-20261219/vendor/molecule-0.9.2)
+   Compiling sha2 v0.11.1
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.6
+   Compiling buddy-alloc v0.6.0
+   Compiling ckb-std v1.1.0
+   Compiling gcd v2.3.0
+   Compiling digest v0.10.7
+   Compiling sha2 v0.10.9
+   Compiling strum_macros v0.27.2
+   Compiling int-enum v1.2.0
+   Compiling elliptic-curve v0.14.3
+   Compiling primefield v0.14.0
+   Compiling rfc6979 v0.6.0
+   Compiling wnaf v0.14.1
+   Compiling ecdsa v0.17.1
+   Compiling primeorder v0.14.0
+   Compiling strum v0.27.2
+   Compiling ckb-gen-types v1.1.2
+   Compiling k256 v0.14.0
+   Compiling morph-script-common v0.1.0 (/mnt/c/Users/timot/Desktop/2026/CKB/QuotaCell-Research/Morph/research-current-20261219/contracts/morph-script-common)
+   Compiling morph-factory-vault-lock v0.1.0 (/mnt/c/Users/timot/Desktop/2026/CKB/QuotaCell-Research/Morph/research-current-20261219/contracts/morph-factory-vault-lock)
+   Compiling morph-batch-lock v0.1.0 (/mnt/c/Users/timot/Desktop/2026/CKB/QuotaCell-Research/Morph/research-current-20261219/contracts/morph-batch-lock)
+   Compiling morph-devnet-xudt v0.1.0 (/mnt/c/Users/timot/Desktop/2026/CKB/QuotaCell-Research/Morph/research-current-20261219/contracts/morph-devnet-xudt)
+   Compiling morph-state-lock v0.1.0 (/mnt/c/Users/timot/Desktop/2026/CKB/QuotaCell-Research/Morph/research-current-20261219/contracts/morph-state-lock)
+   Compiling morph-sponsor-lock v0.1.0 (/mnt/c/Users/timot/Desktop/2026/CKB/QuotaCell-Research/Morph/research-current-20261219/contracts/morph-sponsor-lock)
+   Compiling morph-state-type v0.1.0 (/mnt/c/Users/timot/Desktop/2026/CKB/QuotaCell-Research/Morph/research-current-20261219/contracts/morph-state-type)
+   Compiling morph-vault-lock v0.1.0 (/mnt/c/Users/timot/Desktop/2026/CKB/QuotaCell-Research/Morph/research-current-20261219/contracts/morph-vault-lock)
+   Compiling morph-factory-type v0.1.0 (/mnt/c/Users/timot/Desktop/2026/CKB/QuotaCell-Research/Morph/research-current-20261219/contracts/morph-factory-type)
+   Compiling morph-extended-rights-lock v0.1.0 (/mnt/c/Users/timot/Desktop/2026/CKB/QuotaCell-Research/Morph/research-current-20261219/contracts/morph-extended-rights-lock)
+    Finished `release` profile [optimized] target(s) in 43.10s
+built deterministic CKB contract ELFs in /mnt/c/Users/timot/Desktop/2026/CKB/QuotaCell-Research/Morph/research-current-20261219/target/riscv64imac-unknown-none-elf/release

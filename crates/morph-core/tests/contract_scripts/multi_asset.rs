@@ -753,6 +753,88 @@ fn multi_asset_rejects_premature_finalise() {
     rejects(&fixture.context, &tx, &[16]);
 }
 
+#[test]
+#[ignore = "requires make build-contracts"]
+fn multi_asset_offchain_economic_state_ten_signed_updates_requires_single_onchain_settlement_and_lacks_stale_rejection()
+ {
+    let mut fixture = build_with_plain(0, false, true);
+    let original_package = fixture.package.clone();
+    let stale_context = fixture.context.clone();
+    let mut stale_fixture = Fixture {
+        context: stale_context,
+        package: original_package.clone(),
+        state_type: fixture.state_type.clone(),
+        state_lock: fixture.state_lock.clone(),
+        vault_lock: fixture.vault_lock.clone(),
+        locks: fixture.locks.clone(),
+        types: fixture.types.clone(),
+        vault_types: fixture.vault_types.clone(),
+        funding: fixture.funding.clone(),
+        activation: fixture.activation.clone(),
+        publication: fixture.publication.clone(),
+        supersede: fixture.supersede.clone(),
+        since: fixture.since,
+    };
+    let stale_exit = finalise(&mut stale_fixture);
+    stale_fixture
+        .context
+        .verify_tx(&stale_exit, MAX_CYCLES)
+        .expect("the current live state accepts its jointly signed settlement");
+
+    let mut latest = original_package.clone();
+    for state_number in 3..=12 {
+        latest.state.header.state_number = state_number;
+        latest.settlement.payouts[0].values[0].business_ckb = (state_number - 2) * 1_000_000_000;
+        latest.settlement.payouts[0].values[1].business_ckb =
+            10_000_000_000 - latest.settlement.payouts[0].values[0].business_ckb;
+        latest.state.header.settlement_descriptor_commitment =
+            latest.settlement.commitment().unwrap();
+        signed(&mut latest);
+        latest.validate().unwrap();
+    }
+    assert_eq!(latest.state.header.state_number, 12);
+
+    fixture.package = latest.clone();
+    let premature_latest_exit = finalise(&mut fixture);
+    assert!(
+        fixture
+            .context
+            .verify_tx(&premature_latest_exit, MAX_CYCLES)
+            .is_err(),
+        "the live State must reject an off-chain header that was never published"
+    );
+
+    let settlement_state = fixture.context.complete_tx(
+        TransactionBuilder::default()
+            .input(
+                CellInput::new_builder()
+                    .previous_output(point(&fixture.supersede, 0))
+                    .build(),
+            )
+            .output(fixture.supersede.outputs().get(0).unwrap())
+            .output_data(Bytes::from(latest.state.encode().unwrap().to_vec()).pack())
+            .witness(evidence(&latest, true))
+            .build(),
+    );
+    let settlement_cycles = fixture
+        .context
+        .verify_tx(&settlement_state, MAX_CYCLES)
+        .expect("one on-chain State settlement publishes the latest signed economic state");
+    materialise(&mut fixture.context, &settlement_state);
+    fixture.supersede = settlement_state;
+    let final_exit = finalise(&mut fixture);
+    let final_cycles = fixture
+        .context
+        .verify_tx(&final_exit, MAX_CYCLES)
+        .expect("latest economic state recovers independently after settlement");
+    eprintln!(
+        "offchain_economic_states agreed_updates=10 enforceable_before_publish=0 stale_state_recovery=PASS onchain_settlement_transactions=1 settlement_cycles={} final_recovery_cycles={} final_exit_bytes={}",
+        settlement_cycles,
+        final_cycles,
+        final_exit.data().as_slice().len(),
+    );
+}
+
 #[ignore = "requires `make build-contracts`"]
 #[test]
 fn multi_asset_rejects_payout_reallocation_not_in_signed_descriptor() {

@@ -129,7 +129,7 @@ impl<'a> FactoryMaterialisationIntent<'a> {
             read_u32(raw, 204) as usize,
         )?)?;
         let factory_lock = table.script(factory_index)?;
-        if factory_lock.len() != 117 {
+        if factory_lock.len() != 117 && factory_lock.len() != 149 {
             return mismatch();
         }
         let mut used = 1u64 << factory_index;

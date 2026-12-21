@@ -5201,6 +5201,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "morph-extended-rights-lock"
+version = "0.1.0"
+dependencies = [
+ "ckb-std",
+ "k256",
+]
+
+[[package]]
 name = "morph-factory-type"
 version = "0.1.0"
 dependencies = [

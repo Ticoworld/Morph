@@ -1,0 +1,15 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.68s
+     Running tests/contract_scripts.rs (target/debug/deps/contract_scripts-c78bfef800c5b179)
+
+running 1 test
+multi-asset funding vaults=1 cycles=4867858 bytes=1958
+multi-asset activation vaults=1 cycles=276297
+multi-asset publication vaults=1 cycles=4897773
+preserved_stale_fixture predicate=FactoryMultiAssetPartitionMismatch expected_registry=[e3, 12, 2a, 00, d6, f0, ea, 0a, 98, 5d, ba, 22, 66, 3e, 7e, 4b, 9d, 19, 10, 61, 54, c7, d8, 7d, c8, 0d, b1, a4, 4b, ec, 34, 3a] actual_registry=Some([dc, fe, a1, 2d, 8b, 2d, b1, 6d, 4f, 5c, 7b, 8c, 77, 69, 3d, 0a, 76, 96, be, dc, 01, 0d, 6d, a9, 05, 5d, 9a, f7, a9, 94, 32, cb]) expected_outpoint=[0;32] actual_outpoint=[fb, 4b, c2, 2a, 28, e2, 9b, a1, 9b, 1b, 12, c7, 3a, 8f, 19, 2e, 77, 0d, 36, 86, d9, 1a, 62, 87, 11, e8, 94, 14, fb, 71, 15, 41]
+preserved_stale_vm_rejection=Some(Error { kind: Script, inner: TransactionScriptError { source: Inputs[0].Type, cause: ValidationFailure: see error code 69 on page https://nervosnetwork.github.io/ckb-script-error-codes/by-data-hash/6ffc3b4d0e0d9a9d06dff7a359142f02913629b459f540bd1ce56f2dddd42983.html#69 } })
+post_diag since=0 kind=3 old_update=2 new_update=3 same_custody=true outpoint_match=true old_outpoint=[aa, e8, 58, b1, 55, cf, 0d, ef, 89, ff, a9, cf, 59, 6b, a0, 35, 10, b8, de, b2, 65, 49, ba, d9, aa, 92, dc, 09, 7c, 29, 39, 5a] computed=[aa, e8, 58, b1, 55, cf, 0d, ef, 89, ff, a9, cf, 59, 6b, a0, 35, 10, b8, de, b2, 65, 49, ba, d9, aa, 92, dc, 09, 7c, 29, 39, 5a] old_content=[88, 1d, 13, 31, 6a, 01, 38, 27, 11, cb, 1a, ea, d0, bb, a5, df, bb, 5c, 24, 86, 1f, 5d, 7e, a5, e9, 09, b5, 61, a9, 16, 2b, ea] new_content=[88, 1d, 13, 31, 6a, 01, 38, 27, 11, cb, 1a, ea, d0, bb, a5, df, bb, 5c, 24, 86, 1f, 5d, 7e, a5, e9, 09, b5, 61, a9, 16, 2b, ea]
+separate_economic_domain governance=PASS domain_recovery=PASS post_recovery_rebind=PASS post_recovery_governance=PASS owner_transfer=PASS transfer_rebind=PASS new_owner_recovery=PASS retirement=PASS recovery_cycles=2774725 governance_cycles=7165585 transfer_cycles=2790625 second_recovery_cycles=2757336 retirement_cycles=8248368 business_backing=250_CKB beneficiary_claims=250_CKB member_reserve_per_payout=200_CKB member_reserve_total=400_CKB carrier_capacity=1000_CKB_each fee_delta=0.0001_CKB monitoring=48_blocks
+test multi_asset::factory::factory_separate_economic_domain_settles_while_factory_remains_open ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 1.15s
+

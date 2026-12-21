@@ -1,0 +1,19 @@
+# Economic dispute extension execution evidence
+
+branch=research/economic-dispute-recovery
+base_checkpoint=48a533d
+fixture=factory_economic_dispute_selects_latest_owner_state_with_shared_vault_backing
+result=PASS_latest_owner_vote_stale_replay_delayed_selection_and_two_beneficiary_recovery
+latest_vote=PASS
+stale_vote=REJECT
+selected=PASS
+first_recovery=PASS
+first_recovery_cycles=2688487
+second_recovery=PASS
+second_recovery_cycles=2748440
+shared_vault_backing=25_CKB
+challenge_delay=48_relative_blocks
+two_factory_exchange=UNQUALIFIED
+full_contract_scripts_suite=133_passed_0_failed
+formal_verification=NOT_ESTABLISHED
+production_security=NOT_ESTABLISHED

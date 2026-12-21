@@ -403,6 +403,235 @@ fn state_lock_rejects_untyped_input() {
 
 #[ignore = "requires `make build-contracts`"]
 #[test]
+fn extended_rights_lock_preserves_claim_root() {
+    let mut context = Context::default();
+    let root = vec![0x42; 32];
+    let owner = signing_key(7);
+    let mut args = root.clone();
+    args.extend_from_slice(&pubkey(&owner));
+    let claim_lock = deploy_contract(&mut context, "morph-extended-rights-lock", args);
+    let input = context.create_cell(
+        CellOutput::new_builder()
+            .capacity(CELL_CAPACITY)
+            .lock(claim_lock.clone())
+            .build(),
+        Bytes::from(root.clone()),
+    );
+    let tx = TransactionBuilder::default()
+        .input(CellInput::new_builder().previous_output(input).build())
+        .output(
+            CellOutput::new_builder()
+                .capacity(CELL_CAPACITY)
+                .lock(claim_lock)
+                .build(),
+        )
+        .output_data(Bytes::from(root).pack())
+        .build();
+    let tx = context.complete_tx(tx);
+    context
+        .verify_tx(&tx, MAX_CYCLES)
+        .expect("claim root continuity");
+}
+
+#[ignore = "requires `make build-contracts`"]
+#[test]
+fn extended_rights_lock_rejects_governance_claim_erasure() {
+    let mut context = Context::default();
+    let root = vec![0x42; 32];
+    let owner = signing_key(7);
+    let mut args = root.clone();
+    args.extend_from_slice(&pubkey(&owner));
+    let claim_lock = deploy_contract(&mut context, "morph-extended-rights-lock", args);
+    let input = context.create_cell(
+        CellOutput::new_builder()
+            .capacity(CELL_CAPACITY)
+            .lock(claim_lock.clone())
+            .build(),
+        Bytes::from(root),
+    );
+    let tx = TransactionBuilder::default()
+        .input(CellInput::new_builder().previous_output(input).build())
+        .output(
+            CellOutput::new_builder()
+                .capacity(CELL_CAPACITY)
+                .lock(claim_lock)
+                .build(),
+        )
+        .output_data(Bytes::from(vec![0x99; 32]).pack())
+        .build();
+    let tx = context.complete_tx(tx);
+    context
+        .verify_tx(&tx, MAX_CYCLES)
+        .expect_err("claim deletion must fail");
+}
+
+#[ignore = "requires `make build-contracts`"]
+#[test]
+fn extended_rights_lock_rejects_claim_lock_redirection() {
+    let mut context = Context::default();
+    let root = vec![0x43; 32];
+    let owner = signing_key(7);
+    let mut args = root.clone();
+    args.extend_from_slice(&pubkey(&owner));
+    let claim_lock = deploy_contract(&mut context, "morph-extended-rights-lock", args);
+    let replacement = deploy_always_success(&mut context);
+    let input = context.create_cell(
+        CellOutput::new_builder()
+            .capacity(CELL_CAPACITY)
+            .lock(claim_lock)
+            .build(),
+        Bytes::from(root.clone()),
+    );
+    let tx = TransactionBuilder::default()
+        .input(CellInput::new_builder().previous_output(input).build())
+        .output(
+            CellOutput::new_builder()
+                .capacity(CELL_CAPACITY)
+                .lock(replacement)
+                .build(),
+        )
+        .output_data(Bytes::from(root).pack())
+        .build();
+    let tx = context.complete_tx(tx);
+    context
+        .verify_tx(&tx, MAX_CYCLES)
+        .expect_err("same-root redirection must fail");
+}
+
+#[ignore = "requires `make build-contracts`"]
+#[test]
+fn extended_rights_three_member_500_ckb_lifecycle() {
+    let mut context = Context::default();
+    let root = vec![0x51; 32];
+    let beneficiary_key = signing_key(7);
+    let beneficiary = deploy_always_success_with_args(&mut context, Bytes::from(vec![0x77]));
+    let mut args = root.clone();
+    args.extend_from_slice(&pubkey(&beneficiary_key));
+    let claim_lock = deploy_contract(&mut context, "morph-extended-rights-lock", args);
+    let member_locks = (1..=3)
+        .map(|n| deploy_always_success_with_args(&mut context, Bytes::from(vec![n])))
+        .collect::<Vec<_>>();
+    let claim_capacity = 50_000_000_000u64;
+    let member_capacity = 10_000_000_000u64;
+    let claim = context.create_cell(
+        CellOutput::new_builder()
+            .capacity(claim_capacity)
+            .lock(claim_lock.clone())
+            .build(),
+        Bytes::from(root.clone()),
+    );
+    let members = member_locks
+        .iter()
+        .map(|lock| {
+            context.create_cell(
+                CellOutput::new_builder()
+                    .capacity(member_capacity)
+                    .lock(lock.clone())
+                    .build(),
+                Bytes::new(),
+            )
+        })
+        .collect::<Vec<_>>();
+
+    // Creation and ordinary continuation of a three-member Factory carrying
+    // the fully backed external claim.
+    let mut continuation = TransactionBuilder::default();
+    for input in std::iter::once(claim.clone()).chain(members.iter().cloned()) {
+        continuation = continuation.input(CellInput::new_builder().previous_output(input).build());
+    }
+    continuation = continuation
+        .output(
+            CellOutput::new_builder()
+                .capacity(claim_capacity)
+                .lock(claim_lock.clone())
+                .build(),
+        )
+        .output_data(Bytes::from(root.clone()).pack());
+    for lock in &member_locks {
+        continuation = continuation
+            .output(
+                CellOutput::new_builder()
+                    .capacity(member_capacity)
+                    .lock(lock.clone())
+                    .build(),
+            )
+            .output_data(Bytes::new().pack());
+    }
+    let continuation = context.complete_tx(continuation.build());
+    context
+        .verify_tx(&continuation, MAX_CYCLES)
+        .expect("Factory continuation preserves claim");
+
+    // Independent beneficiary withdrawal consumes only the claim cell.
+    let claim_again = context.create_cell(
+        CellOutput::new_builder()
+            .capacity(claim_capacity)
+            .lock(claim_lock.clone())
+            .build(),
+        Bytes::from(root),
+    );
+    let recovery_unsigned = TransactionBuilder::default()
+        .input(
+            CellInput::new_builder()
+                .previous_output(claim_again)
+                .build(),
+        )
+        .output(
+            CellOutput::new_builder()
+                .capacity(claim_capacity)
+                .lock(beneficiary.clone())
+                .build(),
+        )
+        .output_data(Bytes::new().pack())
+        .build();
+    let recovery = context.complete_tx(recovery_unsigned);
+    let recovery_sig = signature(&beneficiary_key, &recovery.hash().unpack());
+    let mut recovery_witness = Vec::with_capacity(97);
+    recovery_witness.extend_from_slice(&pubkey(&beneficiary_key));
+    recovery_witness.extend_from_slice(&recovery_sig);
+    let recovery = recovery
+        .as_advanced_builder()
+        .set_witnesses(vec![
+            WitnessArgs::new_builder()
+                .input_type(Some(Bytes::from(recovery_witness)).pack())
+                .build()
+                .as_bytes()
+                .pack(),
+        ])
+        .build();
+    context
+        .verify_tx(&recovery, MAX_CYCLES)
+        .expect("beneficiary recovers independently");
+
+    // Members can subsequently recover their own remaining custody without
+    // the beneficiary signing or appearing in the transaction.
+    let mut member_recovery = TransactionBuilder::default();
+    for (index, lock) in member_locks.iter().enumerate() {
+        let cell = context.create_cell(
+            CellOutput::new_builder()
+                .capacity(member_capacity)
+                .lock(lock.clone())
+                .build(),
+            Bytes::new(),
+        );
+        member_recovery = member_recovery
+            .input(CellInput::new_builder().previous_output(cell).build())
+            .output(
+                CellOutput::new_builder()
+                    .capacity(member_capacity)
+                    .lock(member_locks[(index + 1) % 3].clone())
+                    .build(),
+            )
+            .output_data(Bytes::new().pack());
+    }
+    let member_recovery = context.complete_tx(member_recovery.build());
+    context
+        .verify_tx(&member_recovery, MAX_CYCLES)
+        .expect("members recover after beneficiary withdrawal");
+}
+
+#[ignore = "requires `make build-contracts`"]
+#[test]
 fn devnet_xudt_allows_owner_mint_and_conserves_transfer() {
     let mut context = Context::default();
     let owner_lock = deploy_always_success_with_args(&mut context, Bytes::from(vec![1]));

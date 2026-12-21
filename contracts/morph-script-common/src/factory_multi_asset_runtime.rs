@@ -2,10 +2,12 @@
 //! owns authorisation; the reserve lock gates spending on that authentic Type.
 use crate::factory_multi_asset::*;
 use crate::multi_asset::MultiAssetVaultManifest;
+use crate::multi_asset::multi_asset_outpoint_set_commitment;
 use crate::multi_asset_runtime::verify_vault_manifest_set;
-use crate::{Result, ScriptError, blake2b256};
+use crate::{FactorySignatureWitness, Result, ScriptError, blake2b256, read_u64};
 use alloc::vec::Vec;
 use ckb_std::ckb_constants::Source;
+use ckb_std::ckb_types::packed::Script;
 use ckb_std::ckb_types::prelude::*;
 use ckb_std::error::SysError;
 use ckb_std::high_level::{
@@ -14,6 +16,8 @@ use ckb_std::high_level::{
     load_input_out_point, load_script, load_script_hash, load_transaction, load_tx_hash,
     load_witness_args,
 };
+use k256::ecdsa::signature::hazmat::PrehashVerifier;
+use k256::ecdsa::{Signature, VerifyingKey};
 mod succession;
 fn bad<T>() -> Result<T> {
     Err(ScriptError::FactoryMultiAssetPartitionMismatch)
@@ -63,6 +67,32 @@ pub fn succession_evidence() -> Result<Option<Vec<u8>>> {
         .to_opt()
         .map(|data| data.raw_data())
         .filter(|data| data.starts_with(FACTORY_SUCCESSION_MAGIC))
+        .map(|data| data.to_vec()))
+}
+pub fn claim_recovery_evidence() -> Result<Option<Vec<u8>>> {
+    let witness = load_witness_args(0, Source::Input).map_err(encoding)?;
+    let Some(data) = witness.input_type().to_opt() else {
+        return Ok(None);
+    };
+    let raw = data.raw_data();
+    Ok((raw.starts_with(FACTORY_CLAIM_RECOVERY_MAGIC)
+        || raw.starts_with(FACTORY_OWNERSHIP_CLAIM_RECOVERY_MAGIC)
+        || raw.starts_with(FACTORY_CLAIM_REGISTRY_RECOVERY_MAGIC)
+        || raw.starts_with(FACTORY_ECONOMIC_DOMAIN_RECOVERY_MAGIC)
+        || raw.starts_with(FACTORY_ECONOMIC_DOMAIN_TRANSFER_MAGIC))
+    .then(|| raw.to_vec()))
+}
+pub fn claim_exchange_evidence() -> Result<Option<Vec<u8>>> {
+    let witness = load_witness_args(0, Source::Input).map_err(encoding)?;
+    Ok(witness
+        .output_type()
+        .to_opt()
+        .map(|data| data.raw_data())
+        .filter(|data| {
+            data.starts_with(FACTORY_CLAIM_EXCHANGE_MAGIC)
+                || data.starts_with(FACTORY_POLICY_CLAIM_EXCHANGE_MAGIC)
+                || data.starts_with(FACTORY_POLICY_BATCH_EXCHANGE_MAGIC)
+        })
         .map(|data| data.to_vec()))
 }
 fn state_evidence() -> Result<Vec<u8>> {
@@ -116,7 +146,10 @@ fn check_vault_args(
     for position in positions.iter().take(manifest.count()) {
         let lock = load_cell_lock(*position, source).map_err(encoding)?;
         let args = lock.args().raw_data();
-        if args.len() != 64 || &args[..32] != factory || &args[32..] != type_hash {
+        if (args.len() != 64 && args.len() != 96)
+            || &args[..32] != factory
+            || &args[32..64] != type_hash
+        {
             return bad();
         }
     }
@@ -223,12 +256,23 @@ pub fn validate_type() -> Result<()> {
     let new = group_data(Source::GroupOutput)?;
     let witness = load_witness_args(0, Source::Input).map_err(encoding)?;
     let input_type = witness.input_type().to_opt().map(|frame| frame.raw_data());
-    let cooperative = input_type.as_deref();
+    let cooperative = input_type
+        .as_deref()
+        .filter(|raw| !raw.starts_with(FACTORY_RETIREMENT_MAGIC));
     if let Some(raw) = succession_evidence()? {
         if old.is_some() == new.is_some() || witness.input_type().to_opt().is_some() {
             return bad();
         }
         return succession::verify_type(&raw, &script, &transaction);
+    }
+    if let Some(raw) = claim_exchange_evidence()? {
+        if raw.starts_with(FACTORY_POLICY_CLAIM_EXCHANGE_MAGIC) {
+            return verify_policy_claim_exchange(&raw, &transaction);
+        }
+        if raw.starts_with(FACTORY_POLICY_BATCH_EXCHANGE_MAGIC) {
+            return verify_policy_batch_exchange(&raw, &transaction);
+        }
+        return verify_claim_exchange(&raw, &transaction, &script);
     }
     if let Some(raw) = reduced_release_evidence()? {
         if old.is_none() || new.is_none() {
@@ -241,6 +285,24 @@ pub fn validate_type() -> Result<()> {
             return bad();
         }
         return verify_materialisation(&raw, &type_hash, &transaction, cooperative);
+    }
+    if let Some(raw) = claim_recovery_evidence()? {
+        if old.is_none() || new.is_none() || witness.output_type().to_opt().is_some() {
+            return bad();
+        }
+        if raw.starts_with(FACTORY_OWNERSHIP_CLAIM_RECOVERY_MAGIC) {
+            return verify_ownership_claim_recovery(&raw, &type_hash);
+        }
+        if raw.starts_with(FACTORY_ECONOMIC_DOMAIN_RECOVERY_MAGIC) {
+            return verify_economic_domain_recovery(&raw, &type_hash);
+        }
+        if raw.starts_with(FACTORY_ECONOMIC_DOMAIN_TRANSFER_MAGIC) {
+            return verify_economic_domain_transfer(&raw, &type_hash);
+        }
+        if raw.starts_with(FACTORY_CLAIM_REGISTRY_RECOVERY_MAGIC) {
+            return verify_claim_registry_recovery(&raw, &type_hash);
+        }
+        return verify_claim_recovery(&raw, &type_hash);
     }
     if witness.output_type().to_opt().is_some() {
         return bad();
@@ -282,7 +344,11 @@ pub fn validate_type() -> Result<()> {
             let new = FactoryMultiAssetStateHeader::parse(after)?;
             profile.validate_header(&old)?;
             profile.validate_header(&new)?;
-            if !old.same_identity(&new) {
+            let economic_vote = proof.kind() == FACTORY_STATE_WITNESS_PUBLISH_VOTE
+                && old.claim_registry_root().is_some()
+                && old.non_interference_digest() != [11; 32]
+                && new.claim_registry_root().is_some();
+            if !old.same_identity(&new) && !economic_vote {
                 return bad();
             }
             proof.validate_header(&new)?;
@@ -335,7 +401,24 @@ pub fn validate_type() -> Result<()> {
                             && old.non_interference_digest() == new.non_interference_digest()
                             && new.update_number() > old.update_number() =>
                     {
-                        new.verify_dispute_vote(&type_hash, proof.signatures()?)?;
+                        if old.claim_registry_root().is_some()
+                            && old.non_interference_digest() != [11; 32]
+                        {
+                            if old.same_custody(&new)
+                                && old.same_identity_without_ownership_root(&new)
+                                && proof.signatures()?.participants_commitment().as_slice()
+                                    == old.non_interference_digest()
+                            {
+                                crate::verify_factory_signatures_for_digest(
+                                    &new.dispute_vote_digest(&type_hash)?,
+                                    proof.signatures()?,
+                                )?;
+                            } else {
+                                return bad();
+                            }
+                        } else {
+                            new.verify_dispute_vote(&type_hash, proof.signatures()?)?;
+                        }
                     }
                     FACTORY_STATE_WITNESS_SELECT
                         if old.phase() == FactoryPhase::Challenging
@@ -367,6 +450,598 @@ pub fn validate_type() -> Result<()> {
     Ok(())
 }
 
+fn verify_claim_recovery(raw: &[u8], type_hash: &[u8]) -> Result<()> {
+    let claim = FactoryClaimRecoveryWitness::parse(raw)?;
+    let transaction = load_transaction().map_err(encoding)?;
+    if transaction.raw().inputs().len() != 2 || transaction.raw().outputs().len() != 3 {
+        return bad();
+    }
+    let old_data = load_cell_data(0, Source::Input).map_err(encoding)?;
+    let new_data = load_cell_data(0, Source::Output).map_err(encoding)?;
+    let old = FactoryMultiAssetStateHeader::parse(&old_data)?;
+    let new = FactoryMultiAssetStateHeader::parse(&new_data)?;
+    if old.economic_root() != Some(claim.economic_root())
+        || new.economic_root() != Some(claim.economic_root())
+        || !old.same_identity(&new)
+        || old.state_root() != new.state_root()
+        || old.access_manifest_root() != new.access_manifest_root()
+        || old.non_interference_digest() != new.non_interference_digest()
+        || new.update_number()
+            != old
+                .update_number()
+                .checked_add(1)
+                .ok_or(ScriptError::NonMonotonicStateNumber)?
+        || new.vaults_are_bound()
+        || new.phase() != old.phase()
+        || load_cell_capacity(0, Source::Input).map_err(encoding)?
+            != load_cell_capacity(0, Source::Output).map_err(encoding)?
+        || load_cell_type_hash(0, Source::Input)
+            .map_err(encoding)?
+            .as_ref()
+            .map(|v| v.as_slice())
+            != Some(type_hash)
+        || load_cell_type_hash(0, Source::Output)
+            .map_err(encoding)?
+            .as_ref()
+            .map(|v| v.as_slice())
+            != Some(type_hash)
+    {
+        return bad();
+    }
+    check_state_lock(0, Source::Input, type_hash)?;
+    check_state_lock(0, Source::Output, type_hash)?;
+    let old_manifest = claim.old_manifest();
+    let new_manifest = claim.new_manifest();
+    if old_manifest.count() != 1 || new_manifest.count() != 1 {
+        return Err(ScriptError::WrongArgsLength);
+    }
+    if old_manifest.entry(0)?.asset.kind != 0 || new_manifest.entry(0)?.asset.kind != 0 {
+        return Err(ScriptError::MultiAssetEncoding);
+    }
+    if old_manifest.entry(0)?.lock_hash != new_manifest.entry(0)?.lock_hash {
+        return Err(ScriptError::HeaderContextChanged);
+    }
+    if old_manifest.commitment() != hash32(old.content_root())
+        || new_manifest.commitment() != hash32(new.content_root())
+    {
+        return Err(ScriptError::MultiAssetCommitmentMismatch);
+    }
+    let old_value = old_manifest.entry(0)?.allocation;
+    let new_value = new_manifest.entry(0)?.allocation;
+    if new_value.reserve != old_value.reserve
+        || new_value.business_ckb
+            != old_value
+                .business_ckb
+                .checked_sub(claim.amount())
+                .ok_or(ScriptError::MultiAssetCapacityMismatch)?
+        || new_value.amount != 0
+        || load_cell_lock_hash(1, Source::Input).map_err(encoding)?
+            != old_manifest.entry(0)?.lock_hash
+        || load_cell_lock_hash(1, Source::Output).map_err(encoding)?
+            != new_manifest.entry(0)?.lock_hash
+        || load_cell_capacity(1, Source::Input).map_err(encoding)? != old_value.capacity()?
+        || load_cell_capacity(1, Source::Output).map_err(encoding)? != new_value.capacity()?
+        || load_cell_occupied_capacity(1, Source::Output).map_err(encoding)?
+            > load_cell_capacity(1, Source::Output).map_err(encoding)?
+        || load_cell_lock_hash(2, Source::Output).map_err(encoding)?
+            != claim.beneficiary_lock_hash()
+        || load_cell_capacity(2, Source::Output).map_err(encoding)? != claim.amount()
+        || !load_cell_data(2, Source::Output)
+            .map_err(encoding)?
+            .is_empty()
+    {
+        return bad();
+    }
+    if load_cell_occupied_capacity(2, Source::Output).map_err(encoding)? > claim.amount() {
+        return bad();
+    }
+    let key = VerifyingKey::from_sec1_bytes(claim.beneficiary_pubkey())
+        .map_err(|_| ScriptError::ParticipantWitnessEncoding)?;
+    let signature = Signature::from_slice(claim.signature())
+        .map_err(|_| ScriptError::ParticipantWitnessEncoding)?;
+    key.verify_prehash(&load_tx_hash().map_err(encoding)?, &signature)
+        .map_err(|_| ScriptError::ParticipantWitnessEncoding)
+}
+
+fn verify_ownership_claim_recovery(raw: &[u8], type_hash: &[u8]) -> Result<()> {
+    let claim = FactoryOwnershipClaimRecoveryWitness::parse(raw)?;
+    let transaction = load_transaction().map_err(encoding)?;
+    if transaction.raw().inputs().len() != 2 || transaction.raw().outputs().len() != 3 {
+        return bad();
+    }
+    let old_data = load_cell_data(0, Source::Input).map_err(encoding)?;
+    let new_data = load_cell_data(0, Source::Output).map_err(encoding)?;
+    let old = FactoryMultiAssetStateHeader::parse(&old_data)?;
+    let new = FactoryMultiAssetStateHeader::parse(&new_data)?;
+    if old.economic_root() != Some(claim.economic_root())
+        || new.economic_root() != Some(claim.economic_root())
+        || !old.same_identity_without_ownership_root(&new)
+        || old.ownership_root() != Some(claim.old_ownership_root())
+        || new.ownership_root() != Some(claim.new_ownership_root())
+        || claim.old_ownership_root().iter().all(|byte| *byte == 0)
+        || claim.new_ownership_root().iter().any(|byte| *byte != 0)
+        || old.state_root() != new.state_root()
+        || old.access_manifest_root() != new.access_manifest_root()
+        || old.non_interference_digest() != new.non_interference_digest()
+        || new.update_number()
+            != old
+                .update_number()
+                .checked_add(1)
+                .ok_or(ScriptError::NonMonotonicStateNumber)?
+        || new.vaults_are_bound()
+        || new.phase() != old.phase()
+        || load_cell_capacity(0, Source::Input).map_err(encoding)?
+            != load_cell_capacity(0, Source::Output).map_err(encoding)?
+        || load_cell_type_hash(0, Source::Input)
+            .map_err(encoding)?
+            .as_ref()
+            .map(|v| v.as_slice())
+            != Some(type_hash)
+        || load_cell_type_hash(0, Source::Output)
+            .map_err(encoding)?
+            .as_ref()
+            .map(|v| v.as_slice())
+            != Some(type_hash)
+    {
+        return bad();
+    }
+    check_state_lock(0, Source::Input, type_hash)?;
+    check_state_lock(0, Source::Output, type_hash)?;
+    let old_manifest = claim.old_manifest();
+    let new_manifest = claim.new_manifest();
+    if old_manifest.count() != 1
+        || new_manifest.count() != 1
+        || old_manifest.entry(0)?.asset.kind != 0
+        || new_manifest.entry(0)?.asset.kind != 0
+        || old_manifest.entry(0)?.lock_hash != new_manifest.entry(0)?.lock_hash
+        || old_manifest.commitment() != hash32(old.content_root())
+        || new_manifest.commitment() != hash32(new.content_root())
+    {
+        return bad();
+    }
+    let old_value = old_manifest.entry(0)?.allocation;
+    let new_value = new_manifest.entry(0)?.allocation;
+    if new_value.reserve != old_value.reserve
+        || new_value.business_ckb
+            != old_value
+                .business_ckb
+                .checked_sub(claim.amount())
+                .ok_or(ScriptError::MultiAssetCapacityMismatch)?
+        || new_value.amount != 0
+        || load_cell_lock_hash(1, Source::Input).map_err(encoding)?
+            != old_manifest.entry(0)?.lock_hash
+        || load_cell_lock_hash(1, Source::Output).map_err(encoding)?
+            != new_manifest.entry(0)?.lock_hash
+        || load_cell_capacity(1, Source::Input).map_err(encoding)? != old_value.capacity()?
+        || load_cell_capacity(1, Source::Output).map_err(encoding)? != new_value.capacity()?
+        || load_cell_occupied_capacity(1, Source::Output).map_err(encoding)?
+            > load_cell_capacity(1, Source::Output).map_err(encoding)?
+        || load_cell_lock_hash(2, Source::Output).map_err(encoding)?
+            != claim.beneficiary_lock_hash()
+        || load_cell_capacity(2, Source::Output).map_err(encoding)? != claim.amount()
+        || !load_cell_data(2, Source::Output)
+            .map_err(encoding)?
+            .is_empty()
+    {
+        return bad();
+    }
+    if load_cell_occupied_capacity(2, Source::Output).map_err(encoding)? > claim.amount() {
+        return bad();
+    }
+    let key = VerifyingKey::from_sec1_bytes(claim.beneficiary_pubkey())
+        .map_err(|_| ScriptError::ParticipantWitnessEncoding)?;
+    let signature = Signature::from_slice(claim.signature())
+        .map_err(|_| ScriptError::ParticipantWitnessEncoding)?;
+    key.verify_prehash(&load_tx_hash().map_err(encoding)?, &signature)
+        .map_err(|_| ScriptError::ParticipantWitnessEncoding)
+}
+
+fn verify_claim_registry_recovery(raw: &[u8], type_hash: &[u8]) -> Result<()> {
+    let claim = FactoryClaimRegistryRecoveryWitness::parse(raw)?;
+    let transaction = load_transaction().map_err(encoding)?;
+    if transaction.raw().inputs().len() != 2 || transaction.raw().outputs().len() != 3 {
+        return bad();
+    }
+    let old_data = load_cell_data(0, Source::Input).map_err(encoding)?;
+    let new_data = load_cell_data(0, Source::Output).map_err(encoding)?;
+    let old = FactoryMultiAssetStateHeader::parse(&old_data)?;
+    let new = FactoryMultiAssetStateHeader::parse(&new_data)?;
+    let old_registry = claim.old_registry();
+    let new_registry = claim.new_registry();
+    if old.economic_root() != Some(claim.economic_root())
+        || new.economic_root() != Some(claim.economic_root())
+    {
+        return Err(ScriptError::FactoryIdMismatch);
+    }
+    if !old.same_identity_without_ownership_root(&new) {
+        return Err(ScriptError::HeaderContextChanged);
+    }
+    if old.claim_registry_root() != Some(old_registry.commitment().as_slice())
+        || new.claim_registry_root() != Some(new_registry.commitment().as_slice())
+    {
+        return Err(ScriptError::MultiAssetCommitmentMismatch);
+    }
+    if old.claim_registry_outstanding() != Some(old_registry.aggregate()?)
+        || new.claim_registry_outstanding() != Some(new_registry.aggregate()?)
+        || old.claim_registry_count() != Some(old_registry.count())
+        || new.claim_registry_count() != Some(new_registry.count())
+    {
+        return Err(ScriptError::MultiAssetEncoding);
+    }
+    if old.claim_registry_outstanding()
+        != Some(
+            new.claim_registry_outstanding()
+                .ok_or(ScriptError::FactoryMultiAssetPartitionMismatch)?
+                .checked_add(claim.amount())
+                .ok_or(ScriptError::MultiAssetEncoding)?,
+        )
+    {
+        return Err(ScriptError::MultiAssetCapacityMismatch);
+    }
+    if old.state_root() != new.state_root()
+        || old.access_manifest_root() != new.access_manifest_root()
+        || old.non_interference_digest() != new.non_interference_digest()
+    {
+        return Err(ScriptError::HeaderContextChanged);
+    }
+    if new.update_number()
+        != old
+            .update_number()
+            .checked_add(1)
+            .ok_or(ScriptError::NonMonotonicStateNumber)?
+        || new.vaults_are_bound()
+        || new.phase() != old.phase()
+    {
+        return Err(ScriptError::NonMonotonicStateNumber);
+    }
+    if old.economic_root() != Some(claim.economic_root())
+        || new.economic_root() != Some(claim.economic_root())
+        || !old.same_identity_without_ownership_root(&new)
+        || old.claim_registry_root() != Some(old_registry.commitment().as_slice())
+        || new.claim_registry_root() != Some(new_registry.commitment().as_slice())
+        || old.claim_registry_outstanding() != Some(old_registry.aggregate()?)
+        || new.claim_registry_outstanding() != Some(new_registry.aggregate()?)
+        || old.claim_registry_count() != Some(old_registry.count())
+        || new.claim_registry_count() != Some(new_registry.count())
+        || old.claim_registry_outstanding()
+            != Some(
+                new.claim_registry_outstanding()
+                    .ok_or(ScriptError::FactoryMultiAssetPartitionMismatch)?
+                    .checked_add(claim.amount())
+                    .ok_or(ScriptError::MultiAssetEncoding)?,
+            )
+        || old.state_root() != new.state_root()
+        || old.access_manifest_root() != new.access_manifest_root()
+        || old.non_interference_digest() != new.non_interference_digest()
+        || new.update_number()
+            != old
+                .update_number()
+                .checked_add(1)
+                .ok_or(ScriptError::NonMonotonicStateNumber)?
+        || new.vaults_are_bound()
+        || new.phase() != old.phase()
+        || load_cell_capacity(0, Source::Input).map_err(encoding)?
+            != load_cell_capacity(0, Source::Output).map_err(encoding)?
+        || load_cell_type_hash(0, Source::Input)
+            .map_err(encoding)?
+            .as_ref()
+            .map(|v| v.as_slice())
+            != Some(type_hash)
+        || load_cell_type_hash(0, Source::Output)
+            .map_err(encoding)?
+            .as_ref()
+            .map(|v| v.as_slice())
+            != Some(type_hash)
+    {
+        return bad();
+    }
+    let index = claim.beneficiary_index();
+    let old_record = old_registry.record(index)?;
+    let new_record = new_registry.record(index)?;
+    for position in 0..old_registry.count() {
+        if position != index && old_registry.record(position)? != new_registry.record(position)? {
+            return bad();
+        }
+    }
+    if old_record[..97] != new_record[..97]
+        || read_u64(new_record, 105)
+            != read_u64(old_record, 105)
+                .checked_add(claim.amount())
+                .ok_or(ScriptError::MultiAssetEncoding)?
+        || read_u64(new_record, 105) > read_u64(new_record, 97)
+        || &old_record[32..64] != claim.beneficiary_lock_hash()
+        || &old_record[64..97] != claim.beneficiary_pubkey()
+    {
+        return bad();
+    }
+    check_state_lock(0, Source::Input, type_hash)?;
+    check_state_lock(0, Source::Output, type_hash)?;
+    let old_manifest = claim.old_manifest();
+    let new_manifest = claim.new_manifest();
+    if old_manifest.count() != 1
+        || new_manifest.count() != 1
+        || old_manifest.entry(0)?.asset.kind != 0
+        || new_manifest.entry(0)?.asset.kind != 0
+        || old_manifest.entry(0)?.lock_hash != new_manifest.entry(0)?.lock_hash
+        || old_manifest.commitment() != hash32(old.content_root())
+        || new_manifest.commitment() != hash32(new.content_root())
+    {
+        return bad();
+    }
+    let old_value = old_manifest.entry(0)?.allocation;
+    let new_value = new_manifest.entry(0)?.allocation;
+    if new_value.reserve != old_value.reserve
+        || new_value.business_ckb
+            != old_value
+                .business_ckb
+                .checked_sub(claim.amount())
+                .ok_or(ScriptError::MultiAssetCapacityMismatch)?
+        || new_value.amount != 0
+    {
+        return Err(ScriptError::MultiAssetCapacityMismatch);
+    }
+    if load_cell_lock_hash(1, Source::Input).map_err(encoding)? != old_manifest.entry(0)?.lock_hash
+        || load_cell_lock_hash(1, Source::Output).map_err(encoding)?
+            != new_manifest.entry(0)?.lock_hash
+    {
+        return Err(ScriptError::VaultOutPointMismatch);
+    }
+    if load_cell_capacity(1, Source::Input).map_err(encoding)? != old_value.capacity()?
+        || load_cell_capacity(1, Source::Output).map_err(encoding)? != new_value.capacity()?
+        || load_cell_occupied_capacity(1, Source::Output).map_err(encoding)?
+            > load_cell_capacity(1, Source::Output).map_err(encoding)?
+    {
+        return Err(ScriptError::MultiAssetCapacityMismatch);
+    }
+    if load_cell_lock_hash(2, Source::Output).map_err(encoding)? != claim.beneficiary_lock_hash()
+        || load_cell_capacity(2, Source::Output).map_err(encoding)? != claim.amount()
+        || !load_cell_data(2, Source::Output)
+            .map_err(encoding)?
+            .is_empty()
+        || load_cell_occupied_capacity(2, Source::Output).map_err(encoding)? > claim.amount()
+    {
+        return Err(ScriptError::ParticipantCommitmentMismatch);
+    }
+    let key = VerifyingKey::from_sec1_bytes(claim.beneficiary_pubkey())
+        .map_err(|_| ScriptError::ParticipantWitnessEncoding)?;
+    let signature = Signature::from_slice(claim.signature())
+        .map_err(|_| ScriptError::ParticipantWitnessEncoding)?;
+    key.verify_prehash(&load_tx_hash().map_err(encoding)?, &signature)
+        .map_err(|_| ScriptError::ParticipantWitnessEncoding)
+}
+
+fn find_economic_domain_cell(source: Source) -> Result<(usize, Vec<u8>)> {
+    let mut found = None;
+    for index in 0..64 {
+        let data = match load_cell_data(index, source) {
+            Ok(data) => data,
+            Err(SysError::IndexOutOfBound) | Err(SysError::ItemMissing) => break,
+            Err(_) => return Err(ScriptError::Encoding),
+        };
+        if !data.starts_with(FACTORY_ECONOMIC_DOMAIN_CELL_MAGIC) {
+            continue;
+        }
+        if found.is_some() {
+            return bad();
+        }
+        found = Some((index, data.to_vec()));
+    }
+    found.ok_or(ScriptError::StateCellMissing)
+}
+
+fn verify_economic_domain_recovery(raw: &[u8], type_hash: &[u8]) -> Result<()> {
+    let claim = FactoryClaimRegistryRecoveryWitness::parse(raw)?;
+    let tx = load_transaction().map_err(encoding)?;
+    if tx.raw().inputs().len() != 4 || tx.raw().outputs().len() != 5 {
+        return bad();
+    }
+    let state_input = actual_state_index(Source::Input, type_hash)?;
+    let state_output = actual_state_index(Source::Output, type_hash)?;
+    let old_state_raw = load_cell_data(state_input, Source::Input).map_err(encoding)?;
+    let new_state_raw = load_cell_data(state_output, Source::Output).map_err(encoding)?;
+    let old_state = FactoryMultiAssetStateHeader::parse(&old_state_raw)?;
+    let new_state = FactoryMultiAssetStateHeader::parse(&new_state_raw)?;
+    if old_state.phase() != FactoryPhase::Open
+        || new_state.phase() != FactoryPhase::Open
+        || !old_state.same_identity_without_ownership_root(&new_state)
+        || new_state.update_number() != old_state.update_number().checked_add(1).ok_or(ScriptError::FactoryMultiAssetPartitionMismatch)?
+        || new_state.outpoint_root() != [0; 32]
+        || old_state.economic_root() != Some(claim.economic_root())
+        || old_state.content_root() != claim.old_manifest().commitment().as_slice()
+        || new_state.content_root() != claim.new_manifest().commitment().as_slice()
+        || old_state.claim_registry_root() != Some(claim.old_registry().commitment().as_slice())
+        || new_state.claim_registry_root() != Some(claim.new_registry().commitment().as_slice())
+        || old_state.claim_registry_outstanding() != Some(claim.old_registry().aggregate()?)
+        || new_state.claim_registry_outstanding() != Some(claim.new_registry().aggregate()?)
+        || old_state.claim_registry_count() != Some(claim.old_registry().count())
+        || new_state.claim_registry_count() != Some(claim.new_registry().count())
+    {
+        return bad();
+    }
+    let (domain_input, old_domain) = find_economic_domain_cell(Source::Input)?;
+    let (domain_output, new_domain) = find_economic_domain_cell(Source::Output)?;
+    if old_domain.len() != FACTORY_ECONOMIC_DOMAIN_CELL_LEN
+        || new_domain.len() != FACTORY_ECONOMIC_DOMAIN_CELL_LEN
+        || old_domain[8..40] != new_domain[8..40]
+        || old_domain[8..40] != *claim.economic_root()
+        || read_u64(&old_domain[72..], 0).checked_add(1) != Some(read_u64(&new_domain[72..], 0))
+        || old_domain[40..72] != claim.old_registry().commitment()
+        || new_domain[40..72] != claim.new_registry().commitment()
+        || load_cell_capacity(domain_input, Source::Input).map_err(encoding)?
+            != load_cell_capacity(domain_output, Source::Output).map_err(encoding)?
+        || load_cell_lock_hash(domain_input, Source::Input).map_err(encoding)?
+            != load_cell_lock_hash(domain_output, Source::Output).map_err(encoding)?
+    {
+        return bad();
+    }
+    let (vault_input, vault_args) = find_exchange_vault(type_hash, Source::Input)?;
+    let (vault_output, output_args) = find_exchange_vault(type_hash, Source::Output)?;
+    if vault_args != output_args
+        || load_cell_capacity(vault_input, Source::Input)
+            .map_err(encoding)?
+            .checked_sub(claim.amount())
+            != Some(load_cell_capacity(vault_output, Source::Output).map_err(encoding)?)
+        || load_cell_data(vault_input, Source::Input).map_err(encoding)?.len() != 0
+        || load_cell_data(vault_output, Source::Output).map_err(encoding)?.len() != 0
+    {
+        return bad();
+    }
+    let old_registry = claim.old_registry();
+    let new_registry = claim.new_registry();
+    if old_registry.count() != new_registry.count()
+        || old_registry.aggregate()?
+            != new_registry
+                .aggregate()?
+                .checked_add(claim.amount())
+                .ok_or(ScriptError::MultiAssetEncoding)?
+    {
+        return bad();
+    }
+    let index = claim.beneficiary_index();
+    let old_record = old_registry.record(index)?;
+    let new_record = new_registry.record(index)?;
+    for position in 0..old_registry.count() {
+        if position != index && old_registry.record(position)? != new_registry.record(position)? {
+            return bad();
+        }
+    }
+    if old_record[..97] != new_record[..97]
+        || read_u64(new_record, 105)
+            != read_u64(old_record, 105)
+                .checked_add(claim.amount())
+                .ok_or(ScriptError::MultiAssetEncoding)?
+        || read_u64(new_record, 105) > read_u64(new_record, 97)
+        || &old_record[32..64] != claim.beneficiary_lock_hash()
+        || &old_record[64..97] != claim.beneficiary_pubkey()
+    {
+        return bad();
+    }
+    let output_lock = load_cell_lock_hash(2, Source::Output).map_err(encoding)?;
+    if output_lock.as_slice() != claim.beneficiary_lock_hash()
+        || load_cell_capacity(2, Source::Output).map_err(encoding)? != claim.amount()
+    {
+        return bad();
+    }
+    let key = VerifyingKey::from_sec1_bytes(claim.beneficiary_pubkey())
+        .map_err(|_| ScriptError::ParticipantWitnessEncoding)?;
+    let signature = Signature::from_slice(claim.signature())
+        .map_err(|_| ScriptError::ParticipantWitnessEncoding)?;
+    key.verify_prehash(&load_tx_hash().map_err(encoding)?, &signature)
+        .map_err(|_| ScriptError::ParticipantWitnessEncoding)
+}
+
+fn verify_economic_domain_transfer(raw: &[u8], type_hash: &[u8]) -> Result<()> {
+    let claim = FactoryClaimRegistryRecoveryWitness::parse(raw)?;
+    let tx = load_transaction().map_err(encoding)?;
+    if tx.raw().inputs().len() != 4 || tx.raw().outputs().len() != 4 {
+        return bad();
+    }
+    let state_input = actual_state_index(Source::Input, type_hash)?;
+    let state_output = actual_state_index(Source::Output, type_hash)?;
+    let old_state_raw = load_cell_data(state_input, Source::Input).map_err(encoding)?;
+    let new_state_raw = load_cell_data(state_output, Source::Output).map_err(encoding)?;
+    let old_state = FactoryMultiAssetStateHeader::parse(&old_state_raw)?;
+    let new_state = FactoryMultiAssetStateHeader::parse(&new_state_raw)?;
+    if old_state.phase() != FactoryPhase::Open
+        || new_state.phase() != FactoryPhase::Open
+        || !old_state.same_identity_without_ownership_root(&new_state)
+        || new_state.update_number()
+            != old_state
+                .update_number()
+                .checked_add(1)
+                .ok_or(ScriptError::FactoryMultiAssetPartitionMismatch)?
+        || new_state.outpoint_root() != [0; 32]
+        || old_state.economic_root() != Some(claim.economic_root())
+        || old_state.content_root() != claim.old_manifest().commitment().as_slice()
+        || new_state.content_root() != claim.new_manifest().commitment().as_slice()
+        || old_state.claim_registry_root() != Some(claim.old_registry().commitment().as_slice())
+        || new_state.claim_registry_root() != Some(claim.new_registry().commitment().as_slice())
+        || old_state.claim_registry_outstanding() != Some(claim.old_registry().aggregate()?)
+        || new_state.claim_registry_outstanding() != Some(claim.new_registry().aggregate()?)
+        || old_state.claim_registry_count() != Some(claim.old_registry().count())
+        || new_state.claim_registry_count() != Some(claim.new_registry().count())
+    {
+        return bad();
+    }
+    let (domain_input, old_domain) = find_economic_domain_cell(Source::Input)?;
+    let (domain_output, new_domain) = find_economic_domain_cell(Source::Output)?;
+    if old_domain.len() != FACTORY_ECONOMIC_DOMAIN_CELL_LEN
+        || new_domain.len() != FACTORY_ECONOMIC_DOMAIN_CELL_LEN
+        || old_domain[8..40] != new_domain[8..40]
+        || old_domain[8..40] != *claim.economic_root()
+        || read_u64(&old_domain[72..], 0).checked_add(1) != Some(read_u64(&new_domain[72..], 0))
+        || old_domain[40..72] != claim.old_registry().commitment()
+        || new_domain[40..72] != claim.new_registry().commitment()
+        || load_cell_capacity(domain_input, Source::Input).map_err(encoding)?
+            != load_cell_capacity(domain_output, Source::Output).map_err(encoding)?
+        || load_cell_lock_hash(domain_input, Source::Input).map_err(encoding)?
+            != load_cell_lock_hash(domain_output, Source::Output).map_err(encoding)?
+    {
+        return bad();
+    }
+    let (vault_input, vault_args) = find_exchange_vault(type_hash, Source::Input)?;
+    let (vault_output, output_args) = find_exchange_vault(type_hash, Source::Output)?;
+    if vault_args != output_args
+        || load_cell_capacity(vault_input, Source::Input).map_err(encoding)?
+            != load_cell_capacity(vault_output, Source::Output).map_err(encoding)?
+        || load_cell_data(vault_input, Source::Input).map_err(encoding)?.len() != 0
+        || load_cell_data(vault_output, Source::Output).map_err(encoding)?.len() != 0
+        || load_cell_lock_hash(vault_input, Source::Input).map_err(encoding)?
+            != claim.old_manifest().entry(0)?.lock_hash
+        || load_cell_lock_hash(vault_output, Source::Output).map_err(encoding)?
+            != claim.new_manifest().entry(0)?.lock_hash
+    {
+        return bad();
+    }
+    let old_point = load_input_out_point(vault_input, Source::Input)
+        .map_err(encoding)?
+        .as_slice()
+        .to_vec();
+    if old_state.outpoint_root()
+        != multi_asset_outpoint_set_commitment(old_state.content_root(), old_state.vault_count(), &old_point)?
+            .as_slice()
+    {
+        return bad();
+    }
+    let old_registry = claim.old_registry();
+    let new_registry = claim.new_registry();
+    if old_registry.count() != new_registry.count()
+        || old_registry.aggregate()? != new_registry.aggregate()?
+    {
+        return bad();
+    }
+    let index = claim.beneficiary_index();
+    let old_record = old_registry.record(index)?;
+    let new_record = new_registry.record(index)?;
+    for position in 0..old_registry.count() {
+        if position != index && old_registry.record(position)? != new_registry.record(position)? {
+            return bad();
+        }
+    }
+    if old_record[..32] != new_record[..32]
+        || read_u64(old_record, 97) != read_u64(new_record, 97)
+        || read_u64(old_record, 105) != read_u64(new_record, 105)
+        || old_record[32..97] == new_record[32..97]
+        || &new_record[32..64] != claim.beneficiary_lock_hash()
+        || &new_record[64..97] != claim.beneficiary_pubkey()
+        || claim.amount() != read_u64(old_record, 97)
+    {
+        return bad();
+    }
+    let key = VerifyingKey::from_sec1_bytes(&old_record[64..97])
+        .map_err(|_| ScriptError::ParticipantWitnessEncoding)?;
+    let signature = Signature::from_slice(claim.signature())
+        .map_err(|_| ScriptError::ParticipantWitnessEncoding)?;
+    key.verify_prehash(&load_tx_hash().map_err(encoding)?, &signature)
+        .map_err(|_| ScriptError::ParticipantWitnessEncoding)
+}
+
+fn hash32(raw: &[u8]) -> [u8; 32] {
+    let mut value = [0; 32];
+    value.copy_from_slice(raw);
+    value
+}
+
 fn authorize_source(
     profile: &FactoryTypeProfile,
     live: &FactoryMultiAssetStateHeader,
@@ -378,6 +1053,58 @@ fn authorize_source(
         }
         None => profile.validate_exact_source(live),
     }
+}
+
+/// Terminal retirement is admitted only with the explicit marker carried in
+/// the witness-zero input type. The marker is bound to the economic root in
+/// the Vault script arguments and does not alter ordinary materialisation
+/// authorization, which remains the full Factory signature set in the frame.
+pub fn validate_retirement_economic_root(marker: &[u8], root: &[u8]) -> Result<()> {
+    if (marker.len() != FACTORY_RETIREMENT_MAGIC.len() + 32
+        && marker.len() != FACTORY_RETIREMENT_MAGIC.len() + 64)
+        || !marker.starts_with(FACTORY_RETIREMENT_MAGIC)
+        || &marker[FACTORY_RETIREMENT_MAGIC.len()..FACTORY_RETIREMENT_MAGIC.len() + 32] != root
+    {
+        return Err(ScriptError::FactoryMultiAssetPartitionMismatch);
+    }
+    Ok(())
+}
+
+fn validate_retirement_ownership_root(marker: &[u8], ownership_root: Option<&[u8]>) -> Result<()> {
+    if marker.len() == FACTORY_RETIREMENT_MAGIC.len() + 32 {
+        if ownership_root.is_some() {
+            return Err(ScriptError::FactoryMultiAssetPartitionMismatch);
+        }
+        return Ok(());
+    }
+    let Some(root) = ownership_root else {
+        return Err(ScriptError::FactoryMultiAssetPartitionMismatch);
+    };
+    if root.iter().any(|byte| *byte != 0)
+        || marker[FACTORY_RETIREMENT_MAGIC.len() + 32..]
+            .iter()
+            .any(|byte| *byte != 0)
+    {
+        return Err(ScriptError::FactoryMultiAssetPartitionMismatch);
+    }
+    Ok(())
+}
+
+fn validate_retirement_claim_registry(
+    marker: &[u8],
+    registry_root: Option<&[u8]>,
+    outstanding: Option<u64>,
+) -> Result<()> {
+    let Some(root) = registry_root else {
+        return Err(ScriptError::FactoryMultiAssetPartitionMismatch);
+    };
+    if marker.len() != FACTORY_RETIREMENT_MAGIC.len() + 64
+        || outstanding != Some(0)
+        || marker[FACTORY_RETIREMENT_MAGIC.len() + 32..] != *root
+    {
+        return Err(ScriptError::FactoryMultiAssetPartitionMismatch);
+    }
+    Ok(())
 }
 
 fn operation_digest(exact: [u8; 32], cooperative: Option<&[u8]>) -> Result<[u8; 32]> {
@@ -445,14 +1172,695 @@ fn verify_materialisation(
     let proof = FactoryMaterialisationWitness::parse(raw)?;
     let intent = proof.intent();
     if load_tx_hash().map_err(encoding)? != intent.transaction_hash()
-        || intent.factory_lock_script()[85..] != *type_hash
+        || intent.factory_lock_script()[85..117] != *type_hash
     {
         return bad();
     }
     let old_data = authenticate_source(&intent.source_context(), type_hash, cooperative)?;
     let old = FactoryMultiAssetStateHeader::parse(&old_data)?;
+    if let Some(marker) = load_witness_args(0, Source::Input)
+        .map_err(encoding)?
+        .input_type()
+        .to_opt()
+        .map(|data| data.raw_data())
+        .filter(|data| data.starts_with(FACTORY_RETIREMENT_MAGIC))
+    {
+        if old.claim_registry_root().is_some() {
+            validate_retirement_claim_registry(
+                &marker,
+                old.claim_registry_root(),
+                old.claim_registry_outstanding(),
+            )?;
+        } else {
+            validate_retirement_ownership_root(&marker, old.ownership_root())?;
+        }
+    }
     proof.verify_digest(&operation_digest(intent.signing_digest(), cooperative)?)?;
     verify_materialisation_cells(intent, &old, type_hash, tx)
+}
+
+const FACTORY_CLAIM_EXCHANGE_FACTORY_A_DOMAIN: &[u8] =
+    b"CKB_MORPH_FACTORY_CLAIM_EXCHANGE_FACTORY_A_V1";
+const FACTORY_CLAIM_EXCHANGE_FACTORY_B_DOMAIN: &[u8] =
+    b"CKB_MORPH_FACTORY_CLAIM_EXCHANGE_FACTORY_B_V1";
+const FACTORY_CLAIM_EXCHANGE_OWNER_DOMAIN: &[u8] = b"CKB_MORPH_FACTORY_CLAIM_EXCHANGE_OWNER_V1";
+
+fn find_other_exchange_state(type_hash: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
+    let mut found = None;
+    for index in 0..64 {
+        let input_hash = match load_cell_type_hash(index, Source::Input) {
+            Ok(Some(hash)) => hash,
+            Ok(None) => continue,
+            Err(SysError::IndexOutOfBound) | Err(SysError::ItemMissing) => break,
+            Err(_) => return Err(ScriptError::Encoding),
+        };
+        if input_hash.as_slice() == type_hash {
+            continue;
+        }
+        let data = load_cell_data(index, Source::Input).map_err(encoding)?;
+        if FactoryMultiAssetStateHeader::parse(&data)
+            .ok()
+            .and_then(|header| header.claim_registry_root().map(|_| ()))
+            .is_none()
+        {
+            continue;
+        }
+        if found.is_some() {
+            return bad();
+        }
+        let output = actual_state_index(Source::Output, input_hash.as_slice())?;
+        found = Some((index, output, data.to_vec()));
+    }
+    found.ok_or(ScriptError::StateCellMissing)
+}
+
+fn find_exchange_vault(type_hash: &[u8], source: Source) -> Result<(usize, Vec<u8>)> {
+    let mut found = None;
+    for index in 0..64 {
+        let lock = match load_cell_lock(index, source) {
+            Ok(lock) => lock,
+            Err(SysError::IndexOutOfBound) | Err(SysError::ItemMissing) => break,
+            Err(_) => return Err(ScriptError::Encoding),
+        };
+        let args = lock.args().raw_data();
+        if args.len() != 96 || &args[32..64] != type_hash {
+            continue;
+        }
+        if found.is_some() {
+            return bad();
+        }
+        found = Some((index, args[64..96].to_vec()));
+    }
+    found.ok_or(ScriptError::StateCellMissing)
+}
+
+fn exchange_changed_records<'a>(
+    old: &FactoryClaimRegistry<'a>,
+    new: &FactoryClaimRegistry<'a>,
+    allow_empty: bool,
+) -> Result<Vec<(usize, &'a [u8], &'a [u8])>> {
+    if old.count() != new.count() || old.aggregate()? != new.aggregate()? {
+        return bad();
+    }
+    let mut changed = Vec::new();
+    for index in 0..old.count() {
+        let before = old.record(index)?;
+        let after = new.record(index)?;
+        if before == after {
+            continue;
+        }
+        if before[..32] != after[..32]
+            || before[97..] != after[97..]
+            || before[32..64] == after[32..64]
+            || before[64..97] == after[64..97]
+        {
+            return bad();
+        }
+        changed.push((index, before, after));
+    }
+    if (!allow_empty && changed.is_empty()) || changed.len() > FACTORY_POLICY_BATCH_MAX_TRADES {
+        return bad();
+    }
+    Ok(changed)
+}
+
+fn verify_exchange_owner_signature(
+    record: &[u8],
+    signature: &[u8],
+    digest: &[u8; 32],
+) -> Result<()> {
+    let key = VerifyingKey::from_sec1_bytes(&record[64..97])
+        .map_err(|_| ScriptError::ParticipantWitnessEncoding)?;
+    let signature =
+        Signature::from_slice(signature).map_err(|_| ScriptError::ParticipantWitnessEncoding)?;
+    key.verify_prehash(digest, &signature)
+        .map_err(|_| ScriptError::ParticipantWitnessEncoding)
+}
+
+fn verify_exchange_factory(
+    old: &FactoryMultiAssetStateHeader,
+    new: &FactoryMultiAssetStateHeader,
+    old_registry: &FactoryClaimRegistry,
+    new_registry: &FactoryClaimRegistry,
+    manifest: &MultiAssetVaultManifest,
+    type_hash: &[u8],
+    state_input: usize,
+    state_output: usize,
+    factory_domain: Option<&[u8]>,
+    governance: Option<&FactorySignatureWitness>,
+    allow_multiple: bool,
+    allow_empty: bool,
+    tx_hash: &[u8; 32],
+    terms: &[u8],
+) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    if old.economic_root() != new.economic_root()
+        || !old.same_identity_without_ownership_root(new)
+        || old.update_number().checked_add(1) != Some(new.update_number())
+        || old.phase() != new.phase()
+        || old.claim_registry_root() != Some(old_registry.commitment().as_slice())
+        || new.claim_registry_root() != Some(new_registry.commitment().as_slice())
+        || old.claim_registry_outstanding() != Some(old_registry.aggregate()?)
+        || new.claim_registry_outstanding() != Some(new_registry.aggregate()?)
+        || old.claim_registry_count() != Some(old_registry.count())
+        || new.claim_registry_count() != Some(new_registry.count())
+        || old.content_root() != new.content_root()
+        || load_cell_capacity(state_input, Source::Input).map_err(encoding)?
+            != load_cell_capacity(state_output, Source::Output).map_err(encoding)?
+        || load_cell_lock_hash(state_input, Source::Input).map_err(encoding)?
+            != load_cell_lock_hash(state_output, Source::Output).map_err(encoding)?
+    {
+        return bad();
+    }
+    check_state_lock(state_input, Source::Input, type_hash)?;
+    check_state_lock(state_output, Source::Output, type_hash)?;
+    if manifest.count() != 1
+        || manifest.entry(0)?.asset.kind != 0
+        || manifest.commitment() != hash32(old.content_root())
+    {
+        return bad();
+    }
+    let (vault_input, vault_args) = find_exchange_vault(type_hash, Source::Input)?;
+    let (vault_output, output_args) = find_exchange_vault(type_hash, Source::Output)?;
+    if vault_args != output_args
+        || load_cell_capacity(vault_input, Source::Input).map_err(encoding)?
+            != load_cell_capacity(vault_output, Source::Output).map_err(encoding)?
+        || load_cell_lock_hash(vault_input, Source::Input).map_err(encoding)?
+            != manifest.entry(0)?.lock_hash
+        || load_cell_lock_hash(vault_output, Source::Output).map_err(encoding)?
+            != manifest.entry(0)?.lock_hash
+        || !load_cell_data(vault_input, Source::Input)
+            .map_err(encoding)?
+            .is_empty()
+        || !load_cell_data(vault_output, Source::Output)
+            .map_err(encoding)?
+            .is_empty()
+    {
+        return bad();
+    }
+    let old_point = load_input_out_point(vault_input, Source::Input)
+        .map_err(encoding)?
+        .as_slice()
+        .to_vec();
+    let old_root = multi_asset_outpoint_set_commitment(old.content_root(), 1, &old_point)?;
+    if old.outpoint_root() != old_root.as_slice()
+        || (new.vaults_are_bound() && new.outpoint_root().iter().all(|byte| *byte == 0))
+        || (!new.vaults_are_bound() && new.outpoint_root().iter().any(|byte| *byte != 0))
+    {
+        return bad();
+    }
+    let changed = exchange_changed_records(old_registry, new_registry, allow_empty)?;
+    if !allow_empty && !allow_multiple && changed.len() != 1 {
+        return bad();
+    }
+    for (_, before, _) in &changed {
+        if !allow_multiple && (read_u64(before, 97) != 10_000_000_000 || read_u64(before, 105) != 0)
+        {
+            return bad();
+        }
+    }
+    if let Some(governance) = governance {
+        if governance.participants_commitment() != old.participants_commitment() {
+            return bad();
+        }
+        let domain = factory_domain.ok_or(ScriptError::FactoryMultiAssetPartitionMismatch)?;
+        crate::verify_factory_signatures_for_digest(
+            &blake2b256(&[domain, tx_hash, terms]),
+            governance,
+        )?;
+    }
+    Ok(changed
+        .into_iter()
+        .map(|(_, before, after)| (before.to_vec(), after.to_vec()))
+        .collect())
+}
+
+fn verify_claim_exchange(
+    raw: &[u8],
+    transaction: &ckb_std::ckb_types::packed::Transaction,
+    script: &Script,
+) -> Result<()> {
+    let exchange = FactoryClaimExchangeWitness::parse(raw)?;
+    if transaction.raw().inputs().len() != 5
+        || transaction.raw().outputs().len() != 5
+        || transaction.raw().cell_deps().len() > 64
+        || transaction.raw().header_deps().len() > 64
+    {
+        return bad();
+    }
+    let type_hash = load_script_hash().map_err(encoding)?;
+    let own_state_input = actual_state_index(Source::Input, type_hash.as_slice())?;
+    let own_state_output = actual_state_index(Source::Output, type_hash.as_slice())?;
+    let own_old_raw = load_cell_data(own_state_input, Source::Input).map_err(encoding)?;
+    let own_new_raw = load_cell_data(own_state_output, Source::Output).map_err(encoding)?;
+    let own_old = FactoryMultiAssetStateHeader::parse(&own_old_raw)?;
+    let own_new = FactoryMultiAssetStateHeader::parse(&own_new_raw)?;
+    let (other_input, other_output, other_data) = find_other_exchange_state(type_hash.as_slice())?;
+    let other_old = FactoryMultiAssetStateHeader::parse(&other_data)?;
+    let other_new_raw = load_cell_data(other_output, Source::Output).map_err(encoding)?;
+    let other_new = FactoryMultiAssetStateHeader::parse(&other_new_raw)?;
+    let a_old = exchange.registry_a_old();
+    let a_new = exchange.registry_a_new();
+    let b_old = exchange.registry_b_old();
+    let b_new = exchange.registry_b_new();
+    let own_is_a = own_old.claim_registry_root() == Some(a_old.commitment().as_slice());
+    let other_is_a = other_old.claim_registry_root() == Some(a_old.commitment().as_slice());
+    if own_is_a == other_is_a {
+        return bad();
+    }
+    let (a_old_state, a_new_state, a_input, a_output, b_old_state, b_new_state, b_input, b_output) =
+        if own_is_a {
+            (
+                &own_old,
+                &own_new,
+                own_state_input,
+                own_state_output,
+                &other_old,
+                &other_new,
+                other_input,
+                other_output,
+            )
+        } else {
+            (
+                &other_old,
+                &other_new,
+                other_input,
+                other_output,
+                &own_old,
+                &own_new,
+                own_state_input,
+                own_state_output,
+            )
+        };
+    let a_type_hash = if own_is_a {
+        type_hash.to_vec()
+    } else {
+        load_cell_type_hash(a_input, Source::Input)
+            .map_err(encoding)?
+            .ok_or(ScriptError::StateCellMissing)?
+            .as_slice()
+            .to_vec()
+    };
+    let governance_a = exchange.governance_a();
+    let a_result = verify_exchange_factory(
+        a_old_state,
+        a_new_state,
+        &a_old,
+        &a_new,
+        &exchange.manifest_a(),
+        &a_type_hash,
+        a_input,
+        a_output,
+        Some(FACTORY_CLAIM_EXCHANGE_FACTORY_A_DOMAIN),
+        Some(&governance_a),
+        false,
+        false,
+        &load_tx_hash().map_err(encoding)?,
+        &raw[..1582],
+    )?;
+    let b_type_hash = load_cell_type_hash(b_input, Source::Input)
+        .map_err(encoding)?
+        .ok_or(ScriptError::StateCellMissing)?;
+    let governance_b = exchange.governance_b();
+    let b_result = verify_exchange_factory(
+        b_old_state,
+        b_new_state,
+        &b_old,
+        &b_new,
+        &exchange.manifest_b(),
+        b_type_hash.as_slice(),
+        b_input,
+        b_output,
+        Some(FACTORY_CLAIM_EXCHANGE_FACTORY_B_DOMAIN),
+        Some(&governance_b),
+        false,
+        false,
+        &load_tx_hash().map_err(encoding)?,
+        &raw[..1582],
+    )?;
+    if a_result[0].0[32..97] != b_result[0].1[32..97]
+        || b_result[0].0[32..97] != a_result[0].1[32..97]
+    {
+        return bad();
+    }
+    let tx_hash = load_tx_hash().map_err(encoding)?;
+    let owner_digest = blake2b256(&[FACTORY_CLAIM_EXCHANGE_OWNER_DOMAIN, &tx_hash, &raw[..1582]]);
+    verify_exchange_owner_signature(&a_result[0].0, exchange.owner_a_signature(), &owner_digest)?;
+    verify_exchange_owner_signature(&b_result[0].0, exchange.owner_b_signature(), &owner_digest)?;
+    let _ = script;
+    Ok(())
+}
+
+fn verify_economic_policy_commitment(policy: &[u8], commitment: &[u8]) -> Result<()> {
+    if policy.len() != FACTORY_ECONOMIC_POLICY_TERMS_LEN
+        || &policy[..8] != FACTORY_ECONOMIC_POLICY_TERMS_MAGIC
+        || blake2b256(&[FACTORY_ECONOMIC_POLICY_DOMAIN, policy]) != hash32(commitment)
+    {
+        return bad();
+    }
+    Ok(())
+}
+
+fn verify_policy_claim_exchange(
+    raw: &[u8],
+    transaction: &ckb_std::ckb_types::packed::Transaction,
+) -> Result<()> {
+    let exchange = FactoryPolicyClaimExchangeWitness::parse(raw)?;
+    if transaction.raw().inputs().len() != 5
+        || transaction.raw().outputs().len() != 5
+        || transaction.raw().cell_deps().len() > 64
+        || transaction.raw().header_deps().len() > 64
+    {
+        return bad();
+    }
+    let type_hash = load_script_hash().map_err(encoding)?;
+    let own_state_input = actual_state_index(Source::Input, type_hash.as_slice())?;
+    let own_state_output = actual_state_index(Source::Output, type_hash.as_slice())?;
+    let own_old_raw = load_cell_data(own_state_input, Source::Input).map_err(encoding)?;
+    let own_new_raw = load_cell_data(own_state_output, Source::Output).map_err(encoding)?;
+    let own_old = FactoryMultiAssetStateHeader::parse(&own_old_raw)?;
+    let own_new = FactoryMultiAssetStateHeader::parse(&own_new_raw)?;
+    let (other_input, other_output, other_data) = find_other_exchange_state(type_hash.as_slice())?;
+    let other_old = FactoryMultiAssetStateHeader::parse(&other_data)?;
+    let other_new_raw = load_cell_data(other_output, Source::Output).map_err(encoding)?;
+    let other_new = FactoryMultiAssetStateHeader::parse(&other_new_raw)?;
+    let a_old = exchange.registry_a_old();
+    let a_new = exchange.registry_a_new();
+    let b_old = exchange.registry_b_old();
+    let b_new = exchange.registry_b_new();
+    let own_is_a = own_old.claim_registry_root() == Some(a_old.commitment().as_slice());
+    let other_is_a = other_old.claim_registry_root() == Some(a_old.commitment().as_slice());
+    if own_is_a == other_is_a {
+        return bad();
+    }
+    let (a_old_state, a_new_state, a_input, a_output, b_old_state, b_new_state, b_input, b_output) =
+        if own_is_a {
+            (
+                &own_old,
+                &own_new,
+                own_state_input,
+                own_state_output,
+                &other_old,
+                &other_new,
+                other_input,
+                other_output,
+            )
+        } else {
+            (
+                &other_old,
+                &other_new,
+                other_input,
+                other_output,
+                &own_old,
+                &own_new,
+                own_state_input,
+                own_state_output,
+            )
+        };
+    verify_economic_policy_commitment(
+        exchange.policy_a(),
+        a_old_state.challenge_policy_commitment(),
+    )?;
+    verify_economic_policy_commitment(
+        exchange.policy_a(),
+        a_new_state.challenge_policy_commitment(),
+    )?;
+    verify_economic_policy_commitment(
+        exchange.policy_b(),
+        b_old_state.challenge_policy_commitment(),
+    )?;
+    verify_economic_policy_commitment(
+        exchange.policy_b(),
+        b_new_state.challenge_policy_commitment(),
+    )?;
+    if exchange.policy_a()[20..52] != exchange.policy_b()[20..52]
+        || read_u64(&exchange.policy_a()[52..], 0) != read_u64(&exchange.policy_b()[52..], 0)
+    {
+        return bad();
+    }
+    let a_type_hash = if own_is_a {
+        type_hash.to_vec()
+    } else {
+        load_cell_type_hash(a_input, Source::Input)
+            .map_err(encoding)?
+            .ok_or(ScriptError::StateCellMissing)?
+            .as_slice()
+            .to_vec()
+    };
+    let a_result = verify_exchange_factory(
+        a_old_state,
+        a_new_state,
+        &a_old,
+        &a_new,
+        &exchange.manifest_a(),
+        &a_type_hash,
+        a_input,
+        a_output,
+        None,
+        None,
+        false,
+        false,
+        &load_tx_hash().map_err(encoding)?,
+        &raw[..1582],
+    )?;
+    let b_type_hash = load_cell_type_hash(b_input, Source::Input)
+        .map_err(encoding)?
+        .ok_or(ScriptError::StateCellMissing)?;
+    let b_result = verify_exchange_factory(
+        b_old_state,
+        b_new_state,
+        &b_old,
+        &b_new,
+        &exchange.manifest_b(),
+        b_type_hash.as_slice(),
+        b_input,
+        b_output,
+        None,
+        None,
+        false,
+        false,
+        &load_tx_hash().map_err(encoding)?,
+        &raw[..1582],
+    )?;
+    if a_result[0].0[32..97] != b_result[0].1[32..97]
+        || b_result[0].0[32..97] != a_result[0].1[32..97]
+    {
+        return bad();
+    }
+    let tx_hash = load_tx_hash().map_err(encoding)?;
+    let owner_digest = blake2b256(&[
+        FACTORY_POLICY_CLAIM_EXCHANGE_OWNER_DOMAIN,
+        &tx_hash,
+        &raw[..1582],
+        exchange.policy_a(),
+        exchange.policy_b(),
+    ]);
+    verify_exchange_owner_signature(&a_result[0].0, exchange.owner_a_signature(), &owner_digest)?;
+    verify_exchange_owner_signature(&b_result[0].0, exchange.owner_b_signature(), &owner_digest)?;
+    Ok(())
+}
+
+fn verify_policy_batch_exchange(
+    raw: &[u8],
+    transaction: &ckb_std::ckb_types::packed::Transaction,
+) -> Result<()> {
+    let exchange = FactoryPolicyBatchExchangeWitness::parse(raw)?;
+    if transaction.raw().inputs().len() != 5
+        || transaction.raw().outputs().len() != 5
+        || transaction.raw().cell_deps().len() > 64
+        || transaction.raw().header_deps().len() > 64
+    {
+        return bad();
+    }
+    let type_hash = load_script_hash().map_err(encoding)?;
+    let own_state_input = actual_state_index(Source::Input, type_hash.as_slice())?;
+    let own_state_output = actual_state_index(Source::Output, type_hash.as_slice())?;
+    let own_old_raw = load_cell_data(own_state_input, Source::Input).map_err(encoding)?;
+    let own_new_raw = load_cell_data(own_state_output, Source::Output).map_err(encoding)?;
+    let own_old = FactoryMultiAssetStateHeader::parse(&own_old_raw)?;
+    let own_new = FactoryMultiAssetStateHeader::parse(&own_new_raw)?;
+    let (other_input, other_output, other_data) = find_other_exchange_state(type_hash.as_slice())?;
+    let other_old = FactoryMultiAssetStateHeader::parse(&other_data)?;
+    let other_new_raw = load_cell_data(other_output, Source::Output).map_err(encoding)?;
+    let other_new = FactoryMultiAssetStateHeader::parse(&other_new_raw)?;
+    let a_old = exchange.registry_a_old();
+    let a_new = exchange.registry_a_new();
+    let b_old = exchange.registry_b_old();
+    let b_new = exchange.registry_b_new();
+    let own_is_a = own_old.claim_registry_root() == Some(a_old.commitment().as_slice());
+    let other_is_a = other_old.claim_registry_root() == Some(a_old.commitment().as_slice());
+    if own_is_a == other_is_a {
+        return bad();
+    }
+    let (a_old_state, a_new_state, a_input, a_output, b_old_state, b_new_state, b_input, b_output) =
+        if own_is_a {
+            (
+                &own_old,
+                &own_new,
+                own_state_input,
+                own_state_output,
+                &other_old,
+                &other_new,
+                other_input,
+                other_output,
+            )
+        } else {
+            (
+                &other_old,
+                &other_new,
+                other_input,
+                other_output,
+                &own_old,
+                &own_new,
+                own_state_input,
+                own_state_output,
+            )
+        };
+    let joint = exchange.is_joint_settlement();
+    if joint {
+        if a_old_state.phase() != FactoryPhase::Selected
+            || b_old_state.phase() != FactoryPhase::Selected
+            || a_new_state.phase() != FactoryPhase::Selected
+            || b_new_state.phase() != FactoryPhase::Selected
+            || a_old_state.state_root() != b_old_state.state_root()
+            || a_new_state.state_root() != b_new_state.state_root()
+            || a_old_state.state_root() != a_new_state.state_root()
+            || a_old_state.claim_registry_root() != a_new_state.claim_registry_root()
+            || b_old_state.claim_registry_root() != b_new_state.claim_registry_root()
+            || a_old_state.non_interference_digest() == [11; 32]
+            || b_old_state.non_interference_digest() == [11; 32]
+        {
+            return bad();
+        }
+    } else {
+        verify_economic_policy_commitment(
+            exchange.policy_a(),
+            a_old_state.challenge_policy_commitment(),
+        )?;
+        verify_economic_policy_commitment(
+            exchange.policy_a(),
+            a_new_state.challenge_policy_commitment(),
+        )?;
+        verify_economic_policy_commitment(
+            exchange.policy_b(),
+            b_old_state.challenge_policy_commitment(),
+        )?;
+        verify_economic_policy_commitment(
+            exchange.policy_b(),
+            b_new_state.challenge_policy_commitment(),
+        )?;
+        if exchange.policy_a()[20..52] != exchange.policy_b()[20..52]
+            || read_u64(&exchange.policy_a()[52..], 0) != read_u64(&exchange.policy_b()[52..], 0)
+        {
+            return bad();
+        }
+        let a_changes = exchange_changed_records(&a_old, &a_new, false)?;
+        let b_changes = exchange_changed_records(&b_old, &b_new, false)?;
+        if a_changes.len() != b_changes.len()
+            || a_changes.len() < 2
+            || a_changes.len() > FACTORY_POLICY_BATCH_MAX_TRADES
+        {
+            return bad();
+        }
+        let max_amount = read_u64(&exchange.policy_a()[52..], 0);
+        for (_, before, _) in a_changes.iter().chain(b_changes.iter()) {
+            if read_u64(before, 97) > max_amount || read_u64(before, 105) != 0 {
+                return bad();
+            }
+        }
+    }
+    let a_type_hash = if own_is_a {
+        type_hash.to_vec()
+    } else {
+        load_cell_type_hash(a_input, Source::Input)
+            .map_err(encoding)?
+            .ok_or(ScriptError::StateCellMissing)?
+            .as_slice()
+            .to_vec()
+    };
+    let a_result = verify_exchange_factory(
+        a_old_state,
+        a_new_state,
+        &a_old,
+        &a_new,
+        &exchange.manifest_a(),
+        &a_type_hash,
+        a_input,
+        a_output,
+        None,
+        None,
+        !joint,
+        joint,
+        &load_tx_hash().map_err(encoding)?,
+        &raw[..1582],
+    )?;
+    let b_type_hash = load_cell_type_hash(b_input, Source::Input)
+        .map_err(encoding)?
+        .ok_or(ScriptError::StateCellMissing)?;
+    let b_result = verify_exchange_factory(
+        b_old_state,
+        b_new_state,
+        &b_old,
+        &b_new,
+        &exchange.manifest_b(),
+        b_type_hash.as_slice(),
+        b_input,
+        b_output,
+        None,
+        None,
+        !joint,
+        joint,
+        &load_tx_hash().map_err(encoding)?,
+        &raw[..1582],
+    )?;
+    if !joint && a_result.len() != b_result.len() {
+        return bad();
+    }
+    for index in 0..a_result.len() {
+        if a_result[index].0[32..97] != b_result[index].1[32..97]
+            || b_result[index].0[32..97] != a_result[index].1[32..97]
+        {
+            return bad();
+        }
+    }
+    let tx_hash = load_tx_hash().map_err(encoding)?;
+    let owner_digest = blake2b256(&[
+        FACTORY_POLICY_BATCH_EXCHANGE_OWNER_DOMAIN,
+        &tx_hash,
+        &raw[..1582],
+        exchange.policy_a(),
+        exchange.policy_b(),
+    ]);
+    if joint {
+        for (index, record) in [
+            a_old.record(0)?,
+            b_old.record(0)?,
+            a_old.record(1)?,
+            b_old.record(1)?,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            verify_exchange_owner_signature(
+                record,
+                exchange.owner_signature(index)?,
+                &owner_digest,
+            )?;
+        }
+        return Ok(());
+    }
+    for index in 0..a_result.len() {
+        verify_exchange_owner_signature(
+            &a_result[index].0,
+            exchange.owner_signature(index * 2)?,
+            &owner_digest,
+        )?;
+        verify_exchange_owner_signature(
+            &b_result[index].0,
+            exchange.owner_signature(index * 2 + 1)?,
+            &owner_digest,
+        )?;
+    }
+    Ok(())
 }
 
 fn verify_materialisation_cells(
@@ -663,7 +2071,9 @@ pub fn validate_vault_gate(raw: &[u8], factory: &[u8], type_hash: &[u8]) -> Resu
     }
     let transaction_hash = load_tx_hash().map_err(encoding)?;
     let input_type = witness.input_type().to_opt().map(|frame| frame.raw_data());
-    let cooperative = input_type.as_deref();
+    let cooperative = input_type
+        .as_deref()
+        .filter(|raw| !raw.starts_with(FACTORY_RETIREMENT_MAGIC));
     if raw.starts_with(FACTORY_SUCCESSION_MAGIC) {
         if cooperative.is_some() {
             return bad();

@@ -29,6 +29,7 @@ trap cleanup_build_dir EXIT
 
 scripts=(
   morph-state-lock
+  morph-extended-rights-lock
   morph-state-type
   morph-factory-type
   morph-factory-vault-lock
@@ -49,6 +50,7 @@ env -u CARGO_ENCODED_RUSTFLAGS \
   RUSTFLAGS="$contract_rustflags" \
   "$CARGO_BIN" build --locked --release --target "$TARGET_TRIPLE" \
   -p morph-state-lock \
+  -p morph-extended-rights-lock \
   -p morph-state-type \
   -p morph-factory-type \
   -p morph-factory-vault-lock \
@@ -65,3 +67,5 @@ for script_name in "${scripts[@]}"; do
 done
 
 echo "built deterministic CKB contract ELFs in $OUTPUT_DIR"
+
+

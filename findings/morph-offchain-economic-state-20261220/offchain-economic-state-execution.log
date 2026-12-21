@@ -1,0 +1,19 @@
+# Off-chain economic state execution evidence
+
+branch=research/offchain-economic-state
+base_checkpoint=d3ba744
+fixture=multi_asset_offchain_economic_state_ten_signed_updates_requires_single_onchain_settlement_and_lacks_stale_rejection
+result=PASS_signed_offchain_journal_and_single_final_settlement_boundary
+agreed_updates=10
+enforceable_before_publish=0
+stale_state_recovery=PASS
+onchain_settlement_transactions=1
+settlement_cycles=4925416
+final_recovery_cycles=608178
+final_exit_bytes=1406
+factory_backing_integration=UNQUALIFIED
+challenge_window=UNIMPLEMENTED
+latest_state_replacement=UNIMPLEMENTED
+reference_baseline=131_tests
+formal_verification=NOT_ESTABLISHED
+production_security=NOT_ESTABLISHED

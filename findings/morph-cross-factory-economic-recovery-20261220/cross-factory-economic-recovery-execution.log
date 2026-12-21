@@ -1,0 +1,19 @@
+# Cross-Factory economic recovery execution evidence
+
+branch=research/cross-factory-economic-recovery
+base_checkpoint=d23b156
+fixture=factory_cross_roster_economic_dispute_recovers_both_exchanged_and_unrelated_claims
+result=PASS_two_domain_selection_consistent_mapping_and_independent_recovery
+selected_a=PASS
+selected_b=PASS
+stale_a=REJECT
+stale_b=REJECT
+bob_recovery=PASS
+alice_recovery=PASS
+bob_recovery_cycles=2732291
+alice_recovery_cycles=2699469
+backing_a=25_CKB
+backing_b=35_CKB
+challenge_delay=48_relative_blocks
+cross_factory_atomic_commit=UNQUALIFIED
+full_contract_scripts_suite=134_passed_0_failed

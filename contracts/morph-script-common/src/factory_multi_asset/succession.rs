@@ -134,6 +134,7 @@ impl<'a> FactorySuccessionWitness<'a> {
             || old.factory_id() == new.factory_id()
             || old.chain_id() != new.chain_id()
             || old.challenge_policy_commitment() != new.challenge_policy_commitment()
+            || old.economic_root() != new.economic_root()
             || old.access_manifest_root() != new.access_manifest_root()
             || old.vault_count() != 1
             || new.vault_count() != 1

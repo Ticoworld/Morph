@@ -18,6 +18,7 @@ members = [
   "crates/morph-xtask",
   "contracts/morph-script-common",
   "contracts/morph-state-lock",
+  "contracts/morph-extended-rights-lock",
   "contracts/morph-state-type",
   "contracts/morph-factory-type",
   "contracts/morph-factory-vault-lock",
@@ -132,3 +133,4 @@ strip = true
 inherits = "release"
 codegen-units = 16
 lto = "thin"
+
