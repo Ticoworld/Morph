@@ -14,6 +14,9 @@ use ckb_testtool::{
 };
 use std::sync::Arc;
 
+#[path = "factory_owner_packages.rs"]
+mod owner_packages;
+
 const SHANNONS_PER_CKB: u64 = 100_000_000;
 const TRADED: u64 = 100 * SHANNONS_PER_CKB;
 const OTHER: [u64; 2] = [150 * SHANNONS_PER_CKB, 250 * SHANNONS_PER_CKB];

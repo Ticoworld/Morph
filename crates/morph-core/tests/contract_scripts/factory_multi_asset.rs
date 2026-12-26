@@ -427,6 +427,38 @@ fn recover_registry_claim(
     beneficiary_key: &SigningKey,
     amount: u64,
 ) -> TransactionView {
+    build_registry_withdrawal(
+        &mut fixture.template.context,
+        &fixture.factory_vault_lock,
+        (state_source, state_index),
+        (vault_source, vault_index),
+        economic_root,
+        registry_old,
+        registry_new,
+        manifest_old,
+        manifest_new,
+        beneficiary_index,
+        beneficiary,
+        beneficiary_key,
+        amount,
+    )
+}
+
+fn build_registry_withdrawal(
+    context: &mut Context,
+    vault_lock: &Script,
+    (state_source, state_index): (&TransactionView, usize),
+    (vault_source, vault_index): (&TransactionView, usize),
+    economic_root: [u8; 32],
+    registry_old: &[u8],
+    registry_new: &[u8],
+    manifest_old: &MultiAssetManifest,
+    manifest_new: &MultiAssetManifest,
+    beneficiary_index: u16,
+    beneficiary: &Script,
+    beneficiary_key: &SigningKey,
+    amount: u64,
+) -> TransactionView {
     let old_data = state_source
         .outputs_data()
         .get(state_index)
@@ -446,7 +478,7 @@ fn recover_registry_claim(
             registry.count() as u8,
         )
         .unwrap();
-    let unsigned = fixture.template.context.complete_tx(
+    let unsigned = context.complete_tx(
         TransactionBuilder::default()
             .input(
                 CellInput::new_builder()
@@ -463,7 +495,7 @@ fn recover_registry_claim(
             .output(
                 CellOutput::new_builder()
                     .capacity(manifest_new.vaults[0].value.capacity().unwrap())
-                    .lock(fixture.factory_vault_lock.clone())
+                    .lock(vault_lock.clone())
                     .build(),
             )
             .output_data(Bytes::new().pack())
