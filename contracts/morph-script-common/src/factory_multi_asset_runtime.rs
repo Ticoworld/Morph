@@ -18,7 +18,9 @@ use ckb_std::high_level::{
 };
 use k256::ecdsa::signature::hazmat::PrehashVerifier;
 use k256::ecdsa::{Signature, VerifyingKey};
+mod portable_payout;
 mod succession;
+pub use portable_payout::validate_portable_vault_gate;
 fn bad<T>() -> Result<T> {
     Err(ScriptError::FactoryMultiAssetPartitionMismatch)
 }
@@ -171,6 +173,7 @@ fn verify_vault_deps(
     type_hash: &[u8],
     tx: &ckb_std::ckb_types::packed::Transaction,
     origin: Option<&[u8]>,
+    portable_header: Option<&FactoryMultiAssetStateHeader>,
 ) -> Result<()> {
     let count = proof.manifest().count();
     let deps = tx.raw().cell_deps();
@@ -196,6 +199,9 @@ fn verify_vault_deps(
             return bad();
         }
     }
+    if let Some(header) = portable_header {
+        return portable_payout::check_vault(positions[0], Source::CellDep, header, type_hash, proof.manifest());
+    }
     check_vault_args(
         proof.manifest(),
         &positions,
@@ -204,6 +210,7 @@ fn verify_vault_deps(
         type_hash,
     )
 }
+
 
 fn verify_dispute_fees(
     proof: &FactoryMultiAssetStateWitness,
@@ -256,6 +263,28 @@ pub fn validate_type() -> Result<()> {
     let new = group_data(Source::GroupOutput)?;
     let witness = load_witness_args(0, Source::Input).map_err(encoding)?;
     let input_type = witness.input_type().to_opt().map(|frame| frame.raw_data());
+    if profile.portable_payout {
+        if let Some(frame) = witness.output_type().to_opt() {
+            if input_type.is_some() || old.is_none() || new.is_none() {
+                return bad();
+            }
+            return portable_payout::verify_operation(&frame.raw_data(), &script, &transaction);
+        }
+        if let Some(raw) = input_type.as_deref()
+            && raw.starts_with(FACTORY_CLAIM_REGISTRY_RECOVERY_MAGIC)
+        {
+            if old.is_none() || new.is_none() {
+                return bad();
+            }
+            portable_payout::verify_recovery(raw, &type_hash)?;
+            return verify_claim_registry_recovery(raw, &type_hash);
+        }
+        // Only the existing root/activation path is shared with this profile.
+        let proof = FactoryMultiAssetStateWitness::parse(input_type.as_deref().ok_or(ScriptError::WrongGroupShape)?)?;
+        if !matches!(proof.kind(), FACTORY_STATE_WITNESS_ROOT | FACTORY_STATE_WITNESS_ACTIVATE) {
+            return bad();
+        }
+    }
     let cooperative = input_type
         .as_deref()
         .filter(|raw| !raw.starts_with(FACTORY_RETIREMENT_MAGIC));
@@ -331,6 +360,9 @@ pub fn validate_type() -> Result<()> {
             header
                 .verify_root_signatures(&load_tx_hash().map_err(encoding)?, proof.signatures()?)?;
             let found = verify_vault_manifest_set(proof.manifest(), None, Source::Output)?;
+            if profile.portable_payout {
+                return portable_payout::check_vault(found[0], Source::Output, &header, &type_hash, proof.manifest());
+            }
             check_vault_args(
                 proof.manifest(),
                 &found,
@@ -382,6 +414,7 @@ pub fn validate_type() -> Result<()> {
                     &type_hash,
                     &transaction,
                     Some(state.tx_hash().as_slice()),
+                    profile.portable_payout.then_some(&new),
                 )?;
             } else if let Some(required_since) = profile.challenge_since {
                 if output_index != 0 || !old.same_custody(&new) {
@@ -430,7 +463,7 @@ pub fn validate_type() -> Result<()> {
                     _ => return bad(),
                 }
                 verify_dispute_fees(&proof, &transaction)?;
-                verify_vault_deps(&proof, factory, &type_hash, &transaction, None)?;
+                verify_vault_deps(&proof, factory, &type_hash, &transaction, None, None)?;
             } else {
                 if since != 0
                     || proof.kind() != FACTORY_STATE_WITNESS_UPDATE

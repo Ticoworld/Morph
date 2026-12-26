@@ -9,6 +9,8 @@ use morph_script_common::factory_multi_asset as factory;
 
 #[path = "factory_preauthorized_completion.rs"]
 mod preauthorized_completion;
+#[path = "factory_portable_payout.rs"]
+mod portable_payout;
 #[path = "factory_succession.rs"]
 mod succession;
 
@@ -234,6 +236,7 @@ fn build_factory_profile_with_delay(
         None,
         None,
         None,
+        false,
         1,
     )
 }
@@ -260,6 +263,7 @@ fn build_factory_profile_with_claim_root(
         None,
         None,
         None,
+        false,
         1,
     )
 }
@@ -287,6 +291,7 @@ fn build_factory_profile_with_ownership_root(
         None,
         None,
         None,
+        false,
         1,
     )
 }
@@ -344,6 +349,7 @@ fn build_factory_profile_with_claim_registry_at(
         Some((registry, outstanding, count)),
         None,
         None,
+        false,
         roster_first,
     )
 }
@@ -375,6 +381,7 @@ fn build_factory_profile_with_claim_registry_policy_at(
         Some((registry, outstanding, count)),
         Some(policy_commitment),
         None,
+        false,
         roster_first,
     )
 }
@@ -407,6 +414,7 @@ fn build_factory_profile_with_claim_registry_economic_dispute_at(
         Some((registry, outstanding, count)),
         None,
         Some(economic_owner_commitment),
+        false,
         roster_first,
     )
 }
@@ -730,6 +738,7 @@ fn build_factory_profile_with_delay_and_claim(
     claim_registry: Option<(Vec<u8>, u64, u8)>,
     economic_policy: Option<[u8; 32]>,
     economic_owner_commitment: Option<[u8; 32]>,
+    portable_payout: bool,
     roster_first: u8,
 ) -> FactoryFixture {
     let mut template = build_profile(typed, false, plain, maximum_scripts);
@@ -805,6 +814,8 @@ fn build_factory_profile_with_delay_and_claim(
         .build();
     let id = derived_funding_anchor(&first, 0);
     let type_args = match dispute_since {
+        None if portable_payout => factory::encode_factory_portable_payout_type_args(&id)
+            .unwrap().to_vec(),
         Some(since) => factory::encode_factory_dispute_type_args(&id, since)
             .unwrap()
             .to_vec(),
@@ -822,6 +833,9 @@ fn build_factory_profile_with_delay_and_claim(
     args.extend_from_slice(factory_type.calc_script_hash().as_slice());
     if let Some(root) = economic_root {
         args.extend_from_slice(&root);
+    }
+    if portable_payout {
+        args.push(factory::PORTABLE_VAULT_MARKER);
     }
     let factory_vault_lock =
         deploy_contract(&mut template.context, "morph-factory-vault-lock", args);
@@ -1124,19 +1138,23 @@ fn build_factory_profile_with_delay_and_claim(
         },
         children,
     };
-    let witness = plan
-        .encode_witness(
-            &members_at(n, roster_first),
-            &factory_auth_at(&plan.signing_digest().unwrap(), n, roster_first),
-        )
-        .unwrap();
-    let args = WitnessArgs::new_builder()
-        .output_type(Some(Bytes::from(witness)).pack())
-        .build();
-    let materialisation = tx
-        .as_advanced_builder()
-        .set_witnesses(vec![args.as_bytes().pack()])
-        .build();
+    let materialisation = if portable_payout {
+        // This profile has no legacy materialisation path.
+        tx
+    } else {
+        let witness = plan
+            .encode_witness(
+                &members_at(n, roster_first),
+                &factory_auth_at(&plan.signing_digest().unwrap(), n, roster_first),
+            )
+            .unwrap();
+        let args = WitnessArgs::new_builder()
+            .output_type(Some(Bytes::from(witness)).pack())
+            .build();
+        tx.as_advanced_builder()
+            .set_witnesses(vec![args.as_bytes().pack()])
+            .build()
+    };
     FactoryFixture {
         template,
         factory_type,

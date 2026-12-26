@@ -21,6 +21,9 @@ fn validate() -> morph_script_common::Result<()> {
     use morph_script_common::{ScriptError, factory_multi_asset_runtime as runtime};
     let script = ckb_std::high_level::load_script().map_err(|_| ScriptError::Encoding)?;
     let args = script.args().raw_data();
+    if args.len() == 97 {
+        return runtime::validate_portable_vault_gate(&args);
+    }
     if args.len() != 64 && args.len() != 96 {
         return Err(ScriptError::WrongArgsLength);
     }

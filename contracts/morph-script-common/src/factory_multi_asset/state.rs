@@ -859,6 +859,36 @@ impl<'a> FactoryMultiAssetStateHeader<'a> {
 pub struct FactoryTypeProfile<'a> {
     pub factory_id: &'a [u8],
     pub challenge_since: Option<u64>,
+    pub portable_payout: bool,
+}
+
+pub const PORTABLE_PAYOUT_MAGIC: &[u8; 8] = b"MORPHPP1";
+pub const PORTABLE_RENEWAL_MAGIC: &[u8; 8] = b"MORPHVR1";
+pub const PORTABLE_MANIFEST_LEN: usize = 101;
+pub const PORTABLE_PAYOUT_TERMS_LEN: usize =
+    8 + 4 * FACTORY_CLAIM_REGISTRY_BYTES_LEN + 4 * PORTABLE_MANIFEST_LEN;
+pub const PORTABLE_PAYOUT_WITNESS_LEN: usize = PORTABLE_PAYOUT_TERMS_LEN + 128;
+pub const PORTABLE_VAULT_MARKER: u8 = 1;
+
+pub fn portable_payout_digest(
+    a_type: &[u8; 32],
+    a: &FactoryMultiAssetStateHeader,
+    b_type: &[u8; 32],
+    b: &FactoryMultiAssetStateHeader,
+    terms: &[u8],
+) -> [u8; 32] {
+    let anchor = |header: &FactoryMultiAssetStateHeader| {
+        let raw = header.as_bytes();
+        // Only the physical Vault outpoint commitment can change on renewal.
+        blake2b256(&[b"MORPH_PORTABLE_PAYOUT_ALLOCATION_V1", &raw[..270], &raw[302..]])
+    };
+    blake2b256(&[
+        b"MORPH_PORTABLE_ATOMIC_PAYOUT_V1", a_type, &anchor(a), b_type, &anchor(b), terms,
+    ])
+}
+
+pub fn portable_renewal_digest(tx_hash: &[u8; 32], manifest: &[u8]) -> [u8; 32] {
+    blake2b256(&[b"MORPH_PORTABLE_VAULT_RENEWAL_V1", tx_hash, manifest])
 }
 
 pub fn factory_dispute_policy_commitment(since: u64) -> [u8; 32] {
@@ -872,7 +902,8 @@ impl<'a> FactoryTypeProfile<'a> {
             FACTORY_MULTI_ASSET_TYPE_ARGS_LEN | FACTORY_DISPUTE_TYPE_ARGS_LEN
         ) || &raw[..8] != FACTORY_MULTI_ASSET_TYPE_ARGS_MAGIC
             || read_u16(raw, 8) != 1
-            || read_u16(raw, 10) != 0
+            || !matches!((raw.len(), read_u16(raw, 10)),
+                (_, 0) | (FACTORY_MULTI_ASSET_TYPE_ARGS_LEN, 1))
             || raw[12..44] == [0; 32]
         {
             return mismatch();
@@ -887,6 +918,7 @@ impl<'a> FactoryTypeProfile<'a> {
         Ok(Self {
             factory_id: &raw[12..44],
             challenge_since,
+            portable_payout: read_u16(raw, 10) == 1,
         })
     }
 
@@ -975,6 +1007,13 @@ pub fn encode_factory_dispute_type_args(
     let mut raw = [0; FACTORY_DISPUTE_TYPE_ARGS_LEN];
     raw[..44].copy_from_slice(&encode_factory_multi_asset_type_args(factory)?);
     write_u64(&mut raw, 44, since);
+    FactoryTypeProfile::parse(&raw)?;
+    Ok(raw)
+}
+
+pub fn encode_factory_portable_payout_type_args(factory: &[u8; 32]) -> Result<[u8; 44]> {
+    let mut raw = encode_factory_multi_asset_type_args(factory)?;
+    write_u16(&mut raw, 10, 1);
     FactoryTypeProfile::parse(&raw)?;
     Ok(raw)
 }
