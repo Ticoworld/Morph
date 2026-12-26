@@ -1,5 +1,7 @@
 # Opt-in portable cross-Factory payout
 
+This note records checkpoint `2924a8a`. The follow-up [offline recovery and reserve exit](OFFLINE-RECOVERY.md) verifies payout with both rosters offline and adds a terminal reserve exit to the opt-in profile.
+
 The opt-in profile is for newly funded plain-CKB Factories. Each of the two current claim owners authorizes a single atomic exchange and payout against two identified, bound Open allocations. The agreement commits the chain and Factory Type identities, full economic and governance context, allocation numbers, both before and after registries and manifests. Exactly one unpaid claim in each Factory changes hands and is paid in full to the other owner’s committed lock. The corresponding business capacity funds that payout. All other records, Vault locks and member reserves are preserved.
 
 The transaction may choose current State and Vault outpoints and a fee carrier. The selected live allocations must match the signed headers after excluding only the physical Vault outpoint commitment. The verifier separately authenticates each input Vault against its live State binding and manifest. A same-allocation renewal may replace the State and Vault together with exact full-roster approval, followed by canonical rebinding. It cannot alter amounts, registry, sequence, locks or reserve. The portable authorization does not survive an intervening allocation change, withdrawal, different custody contents, or a missing bound pair without an admissible successor.

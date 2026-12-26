@@ -265,10 +265,12 @@ pub fn validate_type() -> Result<()> {
     let input_type = witness.input_type().to_opt().map(|frame| frame.raw_data());
     if profile.portable_payout {
         if let Some(frame) = witness.output_type().to_opt() {
-            if input_type.is_some() || old.is_none() || new.is_none() {
+            let raw = frame.raw_data();
+            let exit = raw.starts_with(PORTABLE_RESERVE_EXIT_MAGIC);
+            if input_type.is_some() || old.is_none() || new.is_some() == exit {
                 return bad();
             }
-            return portable_payout::verify_operation(&frame.raw_data(), &script, &transaction);
+            return portable_payout::verify_operation(&raw, &script, &transaction);
         }
         if let Some(raw) = input_type.as_deref()
             && raw.starts_with(FACTORY_CLAIM_REGISTRY_RECOVERY_MAGIC)

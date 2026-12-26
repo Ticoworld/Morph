@@ -155,6 +155,73 @@ fn renewal(
     )
 }
 
+fn reserve_exit(
+    raw: &[u8],
+    tx: &ckb_std::ckb_types::packed::Transaction,
+    type_hash: &[u8],
+) -> Result<()> {
+    let outputs = tx.raw().outputs().len();
+    let registry_end = 8 + FACTORY_CLAIM_REGISTRY_BYTES_LEN;
+    let manifest_end = registry_end + PORTABLE_MANIFEST_LEN;
+    if tx.raw().inputs().len() != 3
+        || !(2..=18).contains(&outputs)
+        || raw.len() <= manifest_end
+        || actual_state_index(Source::Input, type_hash)? != 0
+    {
+        return bad();
+    }
+    ensure_zero_since(0)?;
+    ensure_zero_since(1)?;
+    check_state_lock(0, Source::Input, type_hash)?;
+    check_fee(2, outputs - 1)?;
+    let data = header_at(0, Source::Input)?;
+    let old = FactoryMultiAssetStateHeader::parse(&data)?;
+    let registry = FactoryClaimRegistry::parse(&raw[8..registry_end])?;
+    let manifest = MultiAssetVaultManifest::parse(&raw[registry_end..manifest_end])?;
+    check_bound_vault(1, &old, type_hash, &manifest)?;
+    let backing = manifest.entry(0)?.allocation;
+    if registry.aggregate()? != 0
+        || backing.business_ckb != 0
+        || old.claim_registry_root() != Some(registry.commitment().as_slice())
+        || old.claim_registry_count() != Some(registry.count())
+        || old.claim_registry_outstanding() != Some(0)
+    {
+        return bad();
+    }
+    let mut total = 0u64;
+    for index in 0..outputs - 1 {
+        let capacity = load_cell_capacity(index, Source::Output).map_err(encoding)?;
+        if load_cell_type_hash(index, Source::Output)
+            .map_err(encoding)?
+            .is_some()
+            || !load_cell_data(index, Source::Output)
+                .map_err(encoding)?
+                .is_empty()
+            || capacity < load_cell_occupied_capacity(index, Source::Output).map_err(encoding)?
+        {
+            return bad();
+        }
+        total = total
+            .checked_add(capacity)
+            .ok_or(ScriptError::MultiAssetCapacityMismatch)?;
+    }
+    if backing
+        .reserve
+        .checked_add(load_cell_capacity(0, Source::Input).map_err(encoding)?)
+        != Some(total)
+    {
+        return bad();
+    }
+    let auth = FactorySignatureWitness::parse(&raw[manifest_end..])?;
+    if auth.participants_commitment().as_slice() != old.participants_commitment() {
+        return bad();
+    }
+    crate::verify_factory_signatures_for_digest(
+        &portable_reserve_exit_digest(&load_tx_hash().map_err(encoding)?),
+        &auth,
+    )
+}
+
 struct Leg<'a> {
     sender: &'a [u8],
     recipient: &'a [u8],
@@ -257,6 +324,9 @@ pub(super) fn verify_operation(
     script: &Script,
     tx: &ckb_std::ckb_types::packed::Transaction,
 ) -> Result<()> {
+    if raw.starts_with(PORTABLE_RESERVE_EXIT_MAGIC) {
+        return reserve_exit(raw, tx, &load_script_hash().map_err(encoding)?);
+    }
     if raw.starts_with(PORTABLE_RENEWAL_MAGIC) {
         return renewal(raw, tx, &load_script_hash().map_err(encoding)?);
     }
@@ -335,22 +405,27 @@ pub fn validate_portable_vault_gate(args: &[u8]) -> Result<()> {
     if !FactoryTypeProfile::parse(&ty.args().raw_data())?.portable_payout {
         return bad();
     }
-    let output = actual_state_index(Source::Output, type_hash)?;
-    if output != state {
+    let witness = load_witness_args(0, Source::Input).map_err(encoding)?;
+    let frame = witness.output_type().to_opt().map(|raw| raw.raw_data());
+    let exit = frame
+        .as_deref()
+        .is_some_and(|raw| raw.starts_with(PORTABLE_RESERVE_EXIT_MAGIC));
+    if !exit && actual_state_index(Source::Output, type_hash)? != state {
         return bad();
     }
-    for source in [Source::Input, Source::Output] {
+    for source in [Source::Input, Source::Output]
+        .into_iter()
+        .take(if exit { 1 } else { 2 })
+    {
         let data = header_at(state, source)?;
         let header = FactoryMultiAssetStateHeader::parse(&data)?;
         if header.factory_id() != &args[..32] || header.economic_root() != Some(&args[64..96]) {
             return bad();
         }
     }
-    let witness = load_witness_args(0, Source::Input).map_err(encoding)?;
-    let vault = if witness
-        .output_type()
-        .to_opt()
-        .is_some_and(|raw| raw.raw_data().starts_with(PORTABLE_PAYOUT_MAGIC))
+    let vault = if frame
+        .as_deref()
+        .is_some_and(|raw| raw.starts_with(PORTABLE_PAYOUT_MAGIC))
     {
         if state > 1 {
             return bad();
@@ -368,8 +443,9 @@ pub fn validate_portable_vault_gate(args: &[u8]) -> Result<()> {
             load_input_out_point(1, Source::GroupInput),
             Err(SysError::IndexOutOfBound)
         )
-        || load_cell_lock_hash(vault, Source::Output).map_err(encoding)?
-            != load_script_hash().map_err(encoding)?
+        || (!exit
+            && load_cell_lock_hash(vault, Source::Output).map_err(encoding)?
+                != load_script_hash().map_err(encoding)?)
     {
         return bad();
     }

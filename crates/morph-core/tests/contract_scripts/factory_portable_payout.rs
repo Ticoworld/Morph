@@ -312,6 +312,252 @@ fn paid_record(registry: &[u8], index: usize, amount: u64) -> Vec<u8> {
     factory::encode_claim_registry(&records).unwrap()
 }
 
+fn reserve_exit(
+    live: &mut Context,
+    (state, vault): (&TransactionView, &TransactionView),
+    manifest: &MultiAssetManifest,
+    registry: &[u8],
+    fee_lock: &Script,
+    members: &[Script; 2],
+) -> (TransactionView, Vec<u8>) {
+    let fee = fee_cell(live, fee_lock);
+    let reserve = manifest.vaults[0].value.reserve;
+    let carrier: u64 = state.outputs().get(0).unwrap().capacity().unpack();
+    let mut builder = TransactionBuilder::default()
+        .input(CellInput::new(point(state, 0), 0))
+        .input(CellInput::new(point(vault, 1), 0))
+        .input(CellInput::new(fee, 0));
+    for (amount, lock) in [reserve / 2, reserve - reserve / 2]
+        .into_iter()
+        .zip(members)
+    {
+        builder = builder
+            .output(
+                CellOutput::new_builder()
+                    .capacity(amount)
+                    .lock(lock.clone())
+                    .build(),
+            )
+            .output_data(Bytes::new().pack());
+    }
+    let body = live.complete_tx(
+        builder
+            .output(
+                CellOutput::new_builder()
+                    .capacity(carrier)
+                    .lock(members[0].clone())
+                    .build(),
+            )
+            .output_data(Bytes::new().pack())
+            .output(fee_change(fee_lock))
+            .output_data(Bytes::new().pack())
+            .build(),
+    );
+    let mut frame = factory::PORTABLE_RESERVE_EXIT_MAGIC.to_vec();
+    frame.extend_from_slice(registry);
+    frame.extend_from_slice(&manifest.encode().unwrap());
+    (body, frame)
+}
+
+fn approve_exit(body: &TransactionView, frame: &[u8], first_member: u8) -> TransactionView {
+    let digest = factory::portable_reserve_exit_digest(&body.hash().unpack());
+    let mut approved = frame.to_vec();
+    approved.extend_from_slice(
+        &encode_factory_all_participant_signatures(&factory_auth_at(&digest, 2, first_member))
+            .unwrap(),
+    );
+    output_witness(body, Bytes::from(approved))
+}
+
+#[test]
+#[ignore = "requires built RISC-V scripts"]
+fn factory_portable_recovery_completes_with_owner_and_rosters_offline() {
+    for preauthorized_successor in [false, true] {
+        let mut plan = setup(true);
+        let agreement = plan.copies[0].clone();
+        assert_eq!(agreement, plan.copies[1]);
+        let planned_fee = fee_cell(&mut plan.live, &plan.fee_lock);
+        let planned = payout(&mut plan, planned_fee.clone(), agreement.clone());
+        let prepared_successor =
+            preauthorized_successor.then(|| renewal(&mut plan, 1, planned_fee.clone()));
+        let members = [0xa1, 0xa2, 0xb1, 0xb2]
+            .map(|tag| deploy_always_success_with_args(&mut plan.live, Bytes::from(vec![tag])));
+        let [a0, a1, b0, b1] = members;
+        let members = [[a0, a1], [b0, b1]];
+        let (premature, terms) = reserve_exit(
+            &mut plan.live,
+            (&plan.states[0], &plan.vaults[0]),
+            &plan.manifest[0],
+            &plan.original[0],
+            &plan.fee_lock,
+            &members[0],
+        );
+        let early_approval = approve_exit(&premature, &terms, 1);
+        // The full roster cannot exit while the original claims are outstanding.
+        assert!(plan.live.verify_tx(&early_approval, 200_000_000).is_err());
+
+        // Bob and both rosters are now offline. The only governance witness
+        // used below is the optional exact renewal retained before this point.
+        if let Some(successor) = prepared_successor {
+            let mut unsigned = factory::PORTABLE_RENEWAL_MAGIC.to_vec();
+            unsigned.extend_from_slice(&plan.manifest[1].encode().unwrap());
+            assert!(
+                plan.live
+                    .verify_tx(&output_witness(&successor, unsigned.into()), 200_000_000,)
+                    .is_err()
+            );
+            apply(
+                &mut plan.live,
+                &successor,
+                FEE,
+                "relay previously roster-signed renewal",
+            );
+            let rebound = bind(&mut plan.live, &successor, 0, 1, &plan.manifest[1]);
+            apply(&mut plan.live, &rebound, 0, "unsigned successor binding");
+            plan.states[1] = rebound;
+            plan.vaults[1] = successor;
+        } else {
+            let spend = plan.live.complete_tx(
+                TransactionBuilder::default()
+                    .input(CellInput::new(planned_fee, 0))
+                    .output(fee_change(&plan.fee_lock))
+                    .output_data(Bytes::new().pack())
+                    .build(),
+            );
+            apply(
+                &mut plan.live,
+                &spend,
+                FEE,
+                "original fee spent independently",
+            );
+        }
+        assert_eq!(
+            planned
+                .input_pts_iter()
+                .filter(|p| plan.live.get_cell(p).is_none())
+                .count(),
+            if preauthorized_successor { 3 } else { 1 }
+        );
+        let fee = fee_cell(&mut plan.live, &plan.fee_lock);
+        let tx = payout(&mut plan, fee, agreement);
+        assert_ne!(tx.hash(), planned.hash());
+        assert_eq!(tx.witnesses().as_slice(), planned.witnesses().as_slice());
+        for index in [0, 2] {
+            let missing = tx.inputs().get(index).unwrap().previous_output();
+            let mut without_successor = plan.live.clone();
+            without_successor.cells.remove(&missing).unwrap();
+            // Resolution fails before VM verification. The agreement cannot
+            // insert a missing State or Vault into the chain view.
+            assert!(
+                tx.input_pts_iter()
+                    .any(|p| without_successor.get_cell(&p).is_none())
+            );
+        }
+        apply(
+            &mut plan.live,
+            &tx,
+            FEE,
+            "payout with owner and both rosters offline",
+        );
+        let mut exits = Vec::new();
+        for side in 0..2 {
+            let payment = tx.outputs().get(side + 4).unwrap();
+            assert_eq!(u64::from(payment.capacity()), TRADE);
+            assert_eq!(payment.lock(), plan.locks[1 - side]);
+            let rebound = bind(&mut plan.live, &tx, side, side + 2, &plan.residual[side]);
+            apply(
+                &mut plan.live,
+                &rebound,
+                0,
+                "unsigned residual Vault binding",
+            );
+            let registry = paid_record(&plan.paid[side], 1, OTHER[side]);
+            let mut manifest = plan.residual[side].clone();
+            manifest.vaults[0].value.business_ckb = 0;
+            let withdrawal = build_registry_withdrawal(
+                &mut plan.live,
+                &tx.outputs().get(side + 2).unwrap().lock(),
+                (&rebound, 0),
+                (&tx, side + 2),
+                ROOTS[side],
+                &plan.paid[side],
+                &registry,
+                &plan.residual[side],
+                &manifest,
+                1,
+                &plan.other_locks[side],
+                &signing_key([8, 10][side]),
+                OTHER[side],
+            );
+            apply(
+                &mut plan.live,
+                &withdrawal,
+                0,
+                "unrelated beneficiary withdraws while rosters offline",
+            );
+            assert_eq!(
+                u64::from(withdrawal.outputs().get(2).unwrap().capacity()),
+                OTHER[side]
+            );
+            let state = bind(&mut plan.live, &withdrawal, 0, 1, &manifest);
+            apply(&mut plan.live, &state, 0, "unsigned reserve-only binding");
+            assert_eq!(
+                u64::from(withdrawal.outputs().get(1).unwrap().capacity()),
+                40_000_000_000
+            );
+            let (body, terms) = reserve_exit(
+                &mut plan.live,
+                (&state, &withdrawal),
+                &manifest,
+                &registry,
+                &plan.fee_lock,
+                &members[side],
+            );
+            assert!(
+                plan.live
+                    .verify_tx(&output_witness(&body, terms.clone().into()), 200_000_000)
+                    .is_err()
+            );
+            exits.push((body, terms));
+        }
+
+        // Only now do the rosters return. Bob still does not sign again.
+        for (side, (body, terms)) in exits.iter().enumerate() {
+            let approved = approve_exit(body, terms, [1, 3][side]);
+            let wrong_roster = approve_exit(body, terms, [3, 1][side]);
+            assert!(plan.live.verify_tx(&wrong_roster, 200_000_000).is_err());
+            let mut outputs: Vec<_> = approved.outputs().into_iter().collect();
+            outputs[0] = outputs[0]
+                .clone()
+                .as_builder()
+                .lock(plan.locks[0].clone())
+                .build();
+            let redirected = approved.as_advanced_builder().set_outputs(outputs).build();
+            assert!(plan.live.verify_tx(&redirected, 200_000_000).is_err());
+            apply(
+                &mut plan.live,
+                &approved,
+                FEE,
+                "full roster exact reserve exit",
+            );
+            for index in 0..2 {
+                let cell = approved.outputs().get(index).unwrap();
+                assert_eq!(u64::from(cell.capacity()), 20_000_000_000);
+                assert_eq!(cell.lock(), members[side][index]);
+            }
+            assert_eq!(
+                u64::from(approved.outputs().get(2).unwrap().capacity()),
+                CELL_CAPACITY
+            );
+            assert!(
+                approved
+                    .input_pts_iter()
+                    .all(|p| plan.live.get_cell(&p).is_none())
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires built RISC-V scripts"]
 fn factory_portable_payout_survives_state_vault_and_fee_renewal() {

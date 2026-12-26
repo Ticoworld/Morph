@@ -864,6 +864,7 @@ pub struct FactoryTypeProfile<'a> {
 
 pub const PORTABLE_PAYOUT_MAGIC: &[u8; 8] = b"MORPHPP1";
 pub const PORTABLE_RENEWAL_MAGIC: &[u8; 8] = b"MORPHVR1";
+pub const PORTABLE_RESERVE_EXIT_MAGIC: &[u8; 8] = b"MORPHRX1";
 pub const PORTABLE_MANIFEST_LEN: usize = 101;
 pub const PORTABLE_PAYOUT_TERMS_LEN: usize =
     8 + 4 * FACTORY_CLAIM_REGISTRY_BYTES_LEN + 4 * PORTABLE_MANIFEST_LEN;
@@ -889,6 +890,10 @@ pub fn portable_payout_digest(
 
 pub fn portable_renewal_digest(tx_hash: &[u8; 32], manifest: &[u8]) -> [u8; 32] {
     blake2b256(&[b"MORPH_PORTABLE_VAULT_RENEWAL_V1", tx_hash, manifest])
+}
+
+pub fn portable_reserve_exit_digest(tx_hash: &[u8; 32]) -> [u8; 32] {
+    blake2b256(&[b"MORPH_PORTABLE_RESERVE_EXIT_V1", tx_hash])
 }
 
 pub fn factory_dispute_policy_commitment(since: u64) -> [u8; 32] {
