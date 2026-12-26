@@ -65,6 +65,13 @@ struct LoadedPackage {
 
 #[derive(Debug, thiserror::Error)]
 enum SubmitError {
+    #[error(
+        "{stage}: invalid capacity balance or unexpected fee (expected {expected_fee} shannons)"
+    )]
+    Capacity {
+        stage: &'static str,
+        expected_fee: u64,
+    },
     #[error("{stage}: unavailable {kind} {outpoint}")]
     Unavailable {
         stage: &'static str,
@@ -110,14 +117,16 @@ fn verify_and_consume(
     expected_fee: u64,
 ) -> Result<u64, SubmitError> {
     check_live(context, stage, tx)?;
-    let capacity: u64 = tx
-        .input_pts_iter()
-        .map(|point| u64::from(context.cells[&point].0.capacity()))
-        .sum();
-    assert_eq!(
-        capacity.checked_sub(tx.outputs_capacity().unwrap().as_u64()),
-        Some(expected_fee)
-    );
+    let capacity = tx.input_pts_iter().try_fold(0u64, |sum, point| {
+        sum.checked_add(u64::from(context.cells[&point].0.capacity()))
+    });
+    let fee = capacity.and_then(|input| input.checked_sub(tx.outputs_capacity().ok()?.as_u64()));
+    if fee != Some(expected_fee) {
+        return Err(SubmitError::Capacity {
+            stage,
+            expected_fee,
+        });
+    }
     let cycles = context
         .verify_tx(tx, 200_000_000)
         .map_err(|source| SubmitError::Rejected { stage, source })?;
@@ -694,6 +703,31 @@ fn factory_owner_package_rejects_incomplete_evidence() {
     ));
     // The preview did not publish A before detecting the bad approval.
     assert!(live.get_cell(&point(&txs[0], 0)).is_none());
+
+    let mut package = export();
+    let withdrawal = &txs[6];
+    let mut outputs: Vec<_> = withdrawal.outputs().into_iter().collect();
+    outputs[2] = outputs[2]
+        .clone()
+        .as_builder()
+        .capacity(u64::from(outputs[2].capacity()) - 1)
+        .build();
+    let wrong_fee = withdrawal
+        .as_advanced_builder()
+        .set_outputs(outputs)
+        .build();
+    package.transactions.insert(
+        "withdraw_alice".into(),
+        hex::encode(wrong_fee.data().as_slice()),
+    );
+    let loaded = package.load(Owner::Alice).unwrap();
+    assert!(matches!(
+        preflight_package(&live, &loaded.transactions, 0),
+        Err(SubmitError::Capacity {
+            stage: "withdraw_alice",
+            expected_fee: 0
+        })
+    ));
 
     assert_eq!(
         export().load(Owner::Bob).err().unwrap(),
