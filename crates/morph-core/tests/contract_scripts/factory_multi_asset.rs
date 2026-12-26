@@ -7,6 +7,8 @@ use morph_core::{
 };
 use morph_script_common::factory_multi_asset as factory;
 
+#[path = "factory_preauthorized_completion.rs"]
+mod preauthorized_completion;
 #[path = "factory_succession.rs"]
 mod succession;
 
