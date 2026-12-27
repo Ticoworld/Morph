@@ -7,6 +7,7 @@ Factory custody can back a claim owned by someone outside its roster. In the ref
 - [Extension specification, lifecycle and integration roadmap](SPECIFICATION.md)
 - [Qualification matrix and reproduction](QUALIFICATION.md)
 - [Research-paper contribution draft](PAPER-DRAFT.md)
+- [Composable-rights milestone, host model and qualification](COMPOSABLE-RIGHTS.md)
 - [Reference verifier](../../contracts/morph-script-common/src/factory_multi_asset_runtime/portable_payout.rs) and [VM fixtures](../../crates/morph-core/tests/contract_scripts/factory_portable_payout.rs)
 
 The branch extends the public [cross-Factory review checkpoint](https://github.com/Ticoworld/Morph/tree/research/cross-factory-recovery-review) through local checkpoint `b36b437`. The existing portable payout pays both parties and changes the Vault OutPoints. The state-only operation keeps both claims outstanding under new ownership. It uses a separate signing frame and leaves the payout path available as a comparison. Earlier exact-transaction restart fixtures remain in the branch. This research does not modify or replace upstream [issue #69](https://github.com/Morph-Channel-Network/Morph/issues/69).
