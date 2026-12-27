@@ -281,9 +281,10 @@ pub fn validate_type() -> Result<()> {
             portable_payout::verify_recovery(raw, &type_hash)?;
             return verify_claim_registry_recovery(raw, &type_hash);
         }
-        // Only the existing root/activation path is shared with this profile.
+        // Share the core State path only for funding, binding and a
+        // claim-preserving roster update.
         let proof = FactoryMultiAssetStateWitness::parse(input_type.as_deref().ok_or(ScriptError::WrongGroupShape)?)?;
-        if !matches!(proof.kind(), FACTORY_STATE_WITNESS_ROOT | FACTORY_STATE_WITNESS_ACTIVATE) {
+        if !matches!(proof.kind(), FACTORY_STATE_WITNESS_ROOT | FACTORY_STATE_WITNESS_ACTIVATE | FACTORY_STATE_WITNESS_UPDATE) {
             return bad();
         }
     }
@@ -473,6 +474,18 @@ pub fn validate_type() -> Result<()> {
                     || new.update_number() <= old.update_number()
                 {
                     return bad();
+                }
+                if profile.portable_payout {
+                    // The ordinary signed update may move the governance
+                    // state root and sequence only. All economic context and
+                    // custody must survive exactly.
+                    let mut expected = before.to_vec();
+                    expected[68..108].copy_from_slice(&after[68..108]);
+                    if output_index != 0 || expected != after {
+                        return bad();
+                    }
+                    verify_dispute_fees(&proof, &transaction)?;
+                    verify_vault_deps(&proof, factory, &type_hash, &transaction, None, Some(&new))?;
                 }
                 new.verify_update_signatures(
                     &load_tx_hash().map_err(encoding)?,

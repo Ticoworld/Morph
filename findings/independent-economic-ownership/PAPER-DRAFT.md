@@ -1,0 +1,27 @@
+# Separating economic ownership from Factory membership
+
+## Problem and motivation
+
+A Factory pools on-chain custody and lets a roster coordinate allocation and exit. If the two notions are represented by the same right, transferring value may require membership changes, moving custody or asking every member to sign. Can a Factory admit beneficiaries with separate economic authority while keeping custody and governance with its roster? Can two such Factories exchange rights on the same chain without moving their Vaults?
+
+We propose an optional entitlement registry committed by the Factory State. Core Factory authority authenticates custody and its operational transitions. Beneficiary keys authorize ownership changes and withdrawals. Applications coordinate offers and execution. This division gives both a narrow consensus predicate and a place to retain the evidence that a root cannot reconstruct.
+
+## Abstract model
+
+Represent Factory `F` by a sequence `n`, governance context `G`, Vault binding `V`, per-asset business backing `B`, reserve `R`, and authenticated map `E`. Each entry is an asset and claim id paired with a beneficiary key, payout identity, face amount `q` and settled amount `s`. Let aggregate liability `L(F,a)` equal the sum of `q − s` for asset `a`. Admissible states require checked arithmetic, unique claim ids, `0 ≤ s ≤ q`, and `L(F,a) ≤ B(F,a)`.
+
+A whole-record transfer changes the beneficiary fields and preserves identifier, asset, `q` and `s`. A paired exchange has two such legs, each authorized by its outgoing owner over both leg descriptors and the compatible source allocations. On a canonical CKB history either both source States are consumed by the exchange and their corresponding updated States appear, or neither change is effected by that transaction. Its abstract postcondition preserves `B`, `L`, `G`, `R` and `V` for each Factory. The local verifier enforces these constraints for the bounded reference shape. This argument states an invariant and an atomicity claim about that transition, with chain inclusion and underlying script validity as assumptions. It is not formal verification of the implementation.
+
+A local withdrawal of `x` consumes current custody, pays the committed beneficiary, and reduces both `L` and `B` by `x`. The reserve remains separate. A roster-only governance update leaves the economic state and backing intact. Terminal exit requires no outstanding liability or business balance and exact roster approval. The abstract model needs additional transition rules for migration and for an upstream dispute certificate racing a state-only economic transition.
+
+## Recovery and comparison
+
+Retained signatures cover the economic agreement and logical sources. Relay requires a compatible live pair on each side and independent fees. A custody migration must be authorized separately. A beneficiary exit has different evidence and a beneficiary signature. Receipt availability, canonical inclusion, reorg handling and journal restarts are separate from atomicity at one confirmed transition.
+
+Independent child materialisation moves backing into child custody and can give a beneficiary a separate exit path after the parent stops operating. A state-only exchange keeps the pooled backing and transfers who may claim against it, avoiding child creation and its funding requirements at exchange time. This keeps both parties dependent on the availability of their respective Factory custody and registry evidence until withdrawal. An experiment comparing equivalent end states should include downstream withdrawal, rebinding and retirement costs as well as child funding and exit. The measured state-only exchange uses 3,637 serialized bytes and approximately 10.4 million CKB-VM cycles in the two reference runs. [Measurements and scope](QUALIFICATION.md)
+
+## Related work and open questions
+
+Burchert, Decker and Wattenhofer's channel factories motivate sharing on-chain funding across multiple channels. The economic registry here studies independent beneficiary authority within shared custody. Herlihy's atomic cross-chain swaps give a comparison for conditional exchange across independently committed ledgers. The paired transition here uses the shared CKB transaction boundary. CKB's cell dependency model supplies live read-only Vault references. [Channel factories](https://pmc.ncbi.nlm.nih.gov/articles/PMC6124062/) · [Atomic Cross-Chain Swaps](https://arxiv.org/abs/1801.09515) · [CKB data structures](https://nervosnetwork.github.io/rfcs/rfcs/0019-data-structures/0019-data-structures.html)
+
+Arthur's core FX work already demonstrates same-Vault exchange for member claims, with exact all-roster approvals and a rotated vote-round commitment. The independent-ownership contribution asks how to reuse that custody/lifecycle foundation while recognizing external owner authority and portable submission. Key research questions include the interaction with pending roster votes, how small a proof can authenticate the touched claims, how to prevent liabilities from being lost during succession or child materialisation, and how to reconcile portable approval journals after competing inclusion or a reorg. Partial rights and multi-asset conservation need independent qualification. [Upstream FX architecture](https://github.com/Morph-Channel-Network/Morph/blob/5c13876a1620724b1c56d6a2d6eeb8acdb13057e/docs/factory-exchange.md)

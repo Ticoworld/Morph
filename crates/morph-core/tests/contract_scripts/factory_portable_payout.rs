@@ -78,6 +78,10 @@ fn data(tx: &TransactionView, index: usize) -> Bytes {
 }
 
 fn setup(portable: bool) -> Plan {
+    setup_amounts(portable, [TRADE; 2])
+}
+
+fn setup_amounts(portable: bool, amounts: [u64; 2]) -> Plan {
     let keys = [signing_key(7), signing_key(9)];
     let other = [signing_key(8), signing_key(10)];
     let mut live = Context::default();
@@ -90,7 +94,7 @@ fn setup(portable: bool) -> Plan {
             [0x11; 32],
             locks[owner].calc_script_hash().unpack(),
             &keys[owner],
-            TRADE,
+            amounts[side],
             settled,
             [0x22; 32],
             other_locks[side].calc_script_hash().unpack(),
@@ -100,7 +104,7 @@ fn setup(portable: bool) -> Plan {
         )
     };
     let original = [0, 1].map(|side| registry(side, side, 0));
-    let paid = [0, 1].map(|side| registry(side, 1 - side, TRADE));
+    let paid = [0, 1].map(|side| registry(side, 1 - side, amounts[side]));
     let factories = [0, 1].map(|side| {
         build_factory_profile_with_delay_and_claim(
             0,
@@ -112,7 +116,7 @@ fn setup(portable: bool) -> Plan {
             None,
             Some(ROOTS[side]),
             None,
-            Some((original[side].clone(), TRADE + OTHER[side], 2)),
+            Some((original[side].clone(), amounts[side] + OTHER[side], 2)),
             None,
             None,
             portable,
@@ -136,7 +140,7 @@ fn setup(portable: bool) -> Plan {
     let manifest = factories.each_ref().map(|f| f.plan.source.clone());
     let residual = [0, 1].map(|side| {
         let mut residual = manifest[side].clone();
-        residual.vaults[0].value.business_ckb -= TRADE;
+        residual.vaults[0].value.business_ckb -= amounts[side];
         residual
     });
     let states = factories.each_ref().map(|f| f.active.clone());
@@ -397,14 +401,67 @@ fn exchange(
 #[test]
 #[ignore = "requires built RISC-V scripts"]
 fn factory_state_only_exchange_keeps_vault_outpoints_and_rights_usable() {
-    let mut plan = setup(true);
+    exchange_lifecycle([TRADE; 2]);
+}
+
+#[test]
+#[ignore = "requires built RISC-V scripts"]
+fn factory_state_only_exchange_unequal_ckb_and_terminal_lifecycle() {
+    exchange_lifecycle([TRADE, TRADE + 2_500_000_000]);
+}
+
+fn retained_frame(agreement: &Bytes) -> Bytes {
+    use std::{fs, io::Write};
+    let dir = std::env::temp_dir().join(format!(
+        "morph-rights-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id(),
+    ));
+    fs::create_dir(&dir).unwrap();
+    for owner in ["alice", "bob"] {
+        let mut file = fs::File::create(dir.join(owner)).unwrap();
+        file.write_all(agreement).unwrap();
+        file.sync_all().unwrap();
+    }
+    let restored = fs::read(dir.join("alice")).unwrap();
+    assert_eq!(restored, fs::read(dir.join("bob")).unwrap());
+    for owner in ["alice", "bob"] {
+        fs::remove_file(dir.join(owner)).unwrap();
+    }
+    fs::remove_dir(dir).unwrap();
+    restored.into()
+}
+
+fn exchange_lifecycle(amounts: [u64; 2]) {
+    let mut plan = setup_amounts(true, amounts);
+    for side in 0..2 {
+        let source = plan.states[side].clone();
+        let vault = point(&plan.vaults[side], 1);
+        let update = governed(
+            &mut plan.live,
+            &source,
+            &vault,
+            &plan.manifest[side],
+            &plan.original[side],
+            side,
+            [0x61; 32],
+        );
+        apply(&mut plan.live, &update, 0, "governance before exchange");
+        plan.states[side] = update;
+    }
     let exchanged = plan
         .paid
         .each_ref()
         .map(|registry| paid_record(registry, 0, 0));
     let states = plan.states.clone();
     let source = [(&states[0], 0), (&states[1], 0)];
-    let agreement = exchange_agreement(&plan, source, &plan.original, &exchanged, [7, 9]);
+    let agreement = retained_frame(&exchange_agreement(
+        &plan,
+        source,
+        &plan.original,
+        &exchanged,
+        [7, 9],
+    ));
     let fee = fee_cell(&mut plan.live, &plan.fee_lock);
     let first = exchange(&mut plan, source, &exchanged, fee, agreement.clone());
 
@@ -459,6 +516,10 @@ fn factory_state_only_exchange_keeps_vault_outpoints_and_rights_usable() {
         "state-only rights exchange",
     );
     assert_eq!(replacement.outputs().len(), 3);
+    eprintln!(
+        "exchange tx_bytes={} shannons={amounts:?}",
+        replacement.data().as_slice().len()
+    );
     for side in 0..2 {
         assert_eq!(
             plan.live.get_cell(&vault_points[side]),
@@ -510,7 +571,7 @@ fn factory_state_only_exchange_keeps_vault_outpoints_and_rights_usable() {
             0,
             &plan.locks[1 - side],
             &signing_key([9, 7][side]),
-            TRADE,
+            amounts[side],
         );
         apply(
             &mut plan.live,
@@ -520,13 +581,130 @@ fn factory_state_only_exchange_keeps_vault_outpoints_and_rights_usable() {
         );
         assert_eq!(
             u64::from(withdrawal.outputs().get(2).unwrap().capacity()),
-            TRADE
+            amounts[side]
         );
         assert_eq!(
             plan.residual[side].vaults[0].value.business_ckb,
             OTHER[side]
         );
+        finish_rights_lifecycle(&mut plan, side, &withdrawal);
     }
+}
+
+fn governed(
+    context: &mut Context,
+    source: &TransactionView,
+    vault: &OutPoint,
+    manifest: &MultiAssetManifest,
+    registry: &[u8],
+    side: usize,
+    root: [u8; 32],
+) -> TransactionView {
+    let mut header = factory::FactoryMultiAssetStateHeader::parse(&data(source, 0))
+        .unwrap()
+        .fields();
+    header.update_number += 1;
+    header.state_root = root;
+    let registry = factory::FactoryClaimRegistry::parse(registry).unwrap();
+    let output = header
+        .encode_with_claim_registry(
+            &ROOTS[side],
+            &registry.commitment(),
+            registry.aggregate().unwrap(),
+            registry.count() as u8,
+        )
+        .unwrap();
+    let body = context.complete_tx(
+        TransactionBuilder::default()
+            .input(CellInput::new(point(source, 0), 0))
+            .cell_dep(CellDep::new_builder().out_point(vault.clone()).build())
+            .output(source.outputs().get(0).unwrap())
+            .output_data(Bytes::from(output.clone()).pack())
+            .build(),
+    );
+    let digest = factory::FactoryMultiAssetStateHeader::parse(&output)
+        .unwrap()
+        .update_signing_digest(&body.hash().unpack())
+        .unwrap();
+    let witness = fs_witness(
+        factory::FACTORY_STATE_WITNESS_UPDATE,
+        manifest,
+        &[MultiAssetOutPoint {
+            tx_hash: vault.tx_hash().unpack(),
+            index: vault.index().unpack(),
+        }],
+        &factory_auth_at(&digest, 2, 1 + 2 * side as u8),
+    );
+    body.as_advanced_builder()
+        .set_witnesses(vec![witness.pack()])
+        .build()
+}
+
+fn finish_rights_lifecycle(plan: &mut Plan, side: usize, withdrawal: &TransactionView) {
+    let residual = &plan.residual[side];
+    let rebound = bind(&mut plan.live, withdrawal, 0, 1, residual);
+    apply(&mut plan.live, &rebound, 0, "bind residual custody");
+    let vault = point(withdrawal, 1);
+    let updated = governed(
+        &mut plan.live,
+        &rebound,
+        &vault,
+        residual,
+        &plan.paid[side],
+        side,
+        [0x62; 32],
+    );
+    apply(
+        &mut plan.live,
+        &updated,
+        0,
+        "governance after independent withdrawal",
+    );
+    let settled = paid_record(&plan.paid[side], 1, OTHER[side]);
+    let mut reserve = residual.clone();
+    reserve.vaults[0].value.business_ckb = 0;
+    let other = build_registry_withdrawal(
+        &mut plan.live,
+        &withdrawal.outputs().get(1).unwrap().lock(),
+        (&updated, 0),
+        (withdrawal, 1),
+        ROOTS[side],
+        &plan.paid[side],
+        &settled,
+        residual,
+        &reserve,
+        1,
+        &plan.other_locks[side],
+        &signing_key([8, 10][side]),
+        OTHER[side],
+    );
+    apply(
+        &mut plan.live,
+        &other,
+        0,
+        "unrelated beneficiary withdrawal",
+    );
+    let rebound = bind(&mut plan.live, &other, 0, 1, &reserve);
+    apply(&mut plan.live, &rebound, 0, "bind reserve-only custody");
+    let members = [plan.fee_lock.clone(), plan.other_locks[side].clone()];
+    let (body, terms) = reserve_exit(
+        &mut plan.live,
+        (&rebound, &other),
+        &reserve,
+        &settled,
+        &plan.fee_lock,
+        &members,
+    );
+    let exit = approve_exit(&body, &terms, 1 + 2 * side as u8);
+    apply(&mut plan.live, &exit, FEE, "terminal retirement");
+    assert_eq!(
+        u64::from(exit.outputs().get(0).unwrap().capacity()),
+        20_000_000_000
+    );
+    assert_eq!(
+        u64::from(exit.outputs().get(1).unwrap().capacity()),
+        20_000_000_000
+    );
 }
 
 fn reserve_exit(
