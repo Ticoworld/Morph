@@ -227,6 +227,113 @@ struct Leg<'a> {
     recipient: &'a [u8],
 }
 
+fn partial_transfer(
+    raw: &[u8],
+    tx: &ckb_std::ckb_types::packed::Transaction,
+    type_hash: &[u8; 32],
+) -> Result<()> {
+    const REG: usize = FACTORY_CLAIM_REGISTRY_BYTES_LEN;
+    const START: usize = 10;
+    if raw.len() != PORTABLE_PARTIAL_TRANSFER_WITNESS_LEN
+        || tx.raw().inputs().len() != 2
+        || tx.raw().outputs().len() != 2
+    {
+        return bad();
+    }
+    check_fee(1, 1)?;
+    let (terms, signature) = raw.split_at(PORTABLE_PARTIAL_TRANSFER_TERMS_LEN);
+    let sender_index = usize::from(terms[8]);
+    let recipient_index = usize::from(terms[9]);
+    let before = FactoryClaimRegistry::parse(&terms[START..START + REG])?;
+    let after = FactoryClaimRegistry::parse(&terms[START + REG..START + 2 * REG])?;
+    let manifest = MultiAssetVaultManifest::parse(&terms[START + 2 * REG..])?;
+    let source = header_at(0, Source::Input)?;
+    let old = FactoryMultiAssetStateHeader::parse(&source)?;
+    if old.claim_registry_root() != Some(before.commitment().as_slice())
+        || old.claim_registry_count() != Some(before.count())
+        || old.claim_registry_outstanding() != Some(before.aggregate()?)
+        || after.count() != before.count() + 1
+        || after.aggregate()? != before.aggregate()?
+    {
+        return bad();
+    }
+    let sender = before.record(sender_index)?;
+    let recipient = after.record(recipient_index)?;
+    let quantity = read_u64(recipient, 97);
+    if read_u64(recipient, 105) != 0 || sender[64..97] == recipient[64..97] || before.count() == 0 {
+        return bad();
+    }
+    VerifyingKey::from_sec1_bytes(&recipient[64..97])
+        .map_err(|_| ScriptError::ParticipantWitnessEncoding)?;
+    let retained = read_u64(sender, 97)
+        .checked_sub(quantity)
+        .filter(|amount| *amount > read_u64(sender, 105))
+        .ok_or(ScriptError::FactoryMultiAssetPartitionMismatch)?;
+    for index in 0..before.count() {
+        let prior = before.record(index)?;
+        if prior[..32] == recipient[..32] {
+            return bad();
+        }
+        let next = after.record(index + usize::from(index >= recipient_index))?;
+        if index == sender_index {
+            if prior[..97] != next[..97]
+                || prior[105..] != next[105..]
+                || read_u64(next, 97) != retained
+            {
+                return bad();
+            }
+        } else if prior != next {
+            return bad();
+        }
+    }
+    verify_state_only_registry(0, type_hash, &old, &manifest, &after, tx)?;
+    let digest = portable_partial_transfer_digest(type_hash, &old, terms);
+    verify_exchange_owner_signature(sender, signature, &digest)
+}
+
+fn verify_state_only_registry(
+    index: usize,
+    type_hash: &[u8],
+    old: &FactoryMultiAssetStateHeader,
+    manifest: &MultiAssetVaultManifest,
+    after: &FactoryClaimRegistry,
+    tx: &ckb_std::ckb_types::packed::Transaction,
+) -> Result<()> {
+    preserve_state_carrier(index, type_hash)?;
+    no_vault_inputs(manifest)?;
+    let dep = tx
+        .raw()
+        .cell_deps()
+        .get(index)
+        .ok_or(ScriptError::VaultOutPointMismatch)?;
+    if dep.dep_type().as_slice() != [0]
+        || old.outpoint_root()
+            != multi_asset_outpoint_set_commitment(
+                old.content_root(),
+                1,
+                dep.out_point().as_slice(),
+            )?
+    {
+        return Err(ScriptError::VaultOutPointMismatch);
+    }
+    check_vault(index, Source::CellDep, old, type_hash, manifest)?;
+    let mut fields = old.fields();
+    fields.update_number = fields
+        .update_number
+        .checked_add(1)
+        .ok_or(ScriptError::NonMonotonicStateNumber)?;
+    let expected = fields.encode_with_claim_registry(
+        &hash32(old.economic_root().ok_or(ScriptError::FactoryIdMismatch)?),
+        &after.commitment(),
+        after.aggregate()?,
+        after.count() as u8,
+    )?;
+    if header_at(index, Source::Output)? != expected {
+        return bad();
+    }
+    Ok(())
+}
+
 fn rights_exchange_leg<'a>(
     index: usize,
     type_hash: &[u8],
@@ -254,38 +361,7 @@ fn rights_exchange_leg<'a>(
     if read_u64(sender, 105) != 0 {
         return bad();
     }
-    preserve_state_carrier(index, type_hash)?;
-    no_vault_inputs(&manifest)?;
-    let dep = tx
-        .raw()
-        .cell_deps()
-        .get(index)
-        .ok_or(ScriptError::VaultOutPointMismatch)?;
-    if dep.dep_type().as_slice() != [0]
-        || old.outpoint_root()
-            != multi_asset_outpoint_set_commitment(
-                old.content_root(),
-                1,
-                dep.out_point().as_slice(),
-            )?
-    {
-        return Err(ScriptError::VaultOutPointMismatch);
-    }
-    check_vault(index, Source::CellDep, old, type_hash, &manifest)?;
-    let mut fields = old.fields();
-    fields.update_number = fields
-        .update_number
-        .checked_add(1)
-        .ok_or(ScriptError::NonMonotonicStateNumber)?;
-    let expected = fields.encode_with_claim_registry(
-        &hash32(old.economic_root().ok_or(ScriptError::FactoryIdMismatch)?),
-        &after.commitment(),
-        after.aggregate()?,
-        after.count() as u8,
-    )?;
-    if header_at(index, Source::Output)? != expected {
-        return bad();
-    }
+    verify_state_only_registry(index, type_hash, old, &manifest, &after, tx)?;
     Ok(Leg { sender, recipient })
 }
 
@@ -391,6 +467,9 @@ pub(super) fn verify_operation(
     }
     if raw.starts_with(PORTABLE_RENEWAL_MAGIC) {
         return renewal(raw, tx, &load_script_hash().map_err(encoding)?);
+    }
+    if raw.starts_with(PORTABLE_PARTIAL_TRANSFER_MAGIC) {
+        return partial_transfer(raw, tx, &load_script_hash().map_err(encoding)?);
     }
     let exchange = raw.starts_with(PORTABLE_RIGHTS_EXCHANGE_MAGIC);
     let (inputs, outputs) = if exchange { (3, 3) } else { (5, 7) };

@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "factory_partial_transfer.rs"]
+mod partial_transfer;
+
 const TRADE: u64 = 10_000_000_000;
 const OTHER: [u64; 2] = [15_000_000_000, 25_000_000_000];
 const ROOTS: [[u8; 32]; 2] = [[0xa5; 32], [0xb5; 32]];
