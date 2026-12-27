@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "factory_partial_exchange.rs"]
+mod partial_exchange;
 #[path = "factory_partial_transfer.rs"]
 mod partial_transfer;
 
@@ -85,8 +87,18 @@ fn setup(portable: bool) -> Plan {
 }
 
 fn setup_amounts(portable: bool, amounts: [u64; 2]) -> Plan {
-    let keys = [signing_key(7), signing_key(9)];
-    let other = [signing_key(8), signing_key(10)];
+    setup_pair(portable, amounts, OTHER, [7, 9], [8, 10])
+}
+
+fn setup_pair(
+    portable: bool,
+    amounts: [u64; 2],
+    unrelated: [u64; 2],
+    owners: [u8; 2],
+    others: [u8; 2],
+) -> Plan {
+    let keys = owners.map(signing_key);
+    let other = others.map(signing_key);
     let mut live = Context::default();
     let [alice, bob, other_a, other_b] = [0x81, 0x91, 0x82, 0x92]
         .map(|tag| deploy_always_success_with_args(&mut live, Bytes::from(vec![tag])));
@@ -102,7 +114,7 @@ fn setup_amounts(portable: bool, amounts: [u64; 2]) -> Plan {
             [0x22; 32],
             other_locks[side].calc_script_hash().unpack(),
             &other[side],
-            OTHER[side],
+            unrelated[side],
             0,
         )
     };
@@ -119,7 +131,7 @@ fn setup_amounts(portable: bool, amounts: [u64; 2]) -> Plan {
             None,
             Some(ROOTS[side]),
             None,
-            Some((original[side].clone(), amounts[side] + OTHER[side], 2)),
+            Some((original[side].clone(), amounts[side] + unrelated[side], 2)),
             None,
             None,
             portable,
@@ -603,7 +615,19 @@ fn governed(
     side: usize,
     root: [u8; 32],
 ) -> TransactionView {
-    let mut header = factory::FactoryMultiAssetStateHeader::parse(&data(source, 0))
+    governed_from(context, (source, 0), vault, manifest, registry, side, root)
+}
+
+fn governed_from(
+    context: &mut Context,
+    (source, index): (&TransactionView, usize),
+    vault: &OutPoint,
+    manifest: &MultiAssetManifest,
+    registry: &[u8],
+    side: usize,
+    root: [u8; 32],
+) -> TransactionView {
+    let mut header = factory::FactoryMultiAssetStateHeader::parse(&data(source, index))
         .unwrap()
         .fields();
     header.update_number += 1;
@@ -619,9 +643,9 @@ fn governed(
         .unwrap();
     let body = context.complete_tx(
         TransactionBuilder::default()
-            .input(CellInput::new(point(source, 0), 0))
+            .input(CellInput::new(point(source, index), 0))
             .cell_dep(CellDep::new_builder().out_point(vault.clone()).build())
-            .output(source.outputs().get(0).unwrap())
+            .output(source.outputs().get(index).unwrap())
             .output_data(Bytes::from(output.clone()).pack())
             .build(),
     );

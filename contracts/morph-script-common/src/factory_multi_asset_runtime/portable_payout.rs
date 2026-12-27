@@ -232,8 +232,6 @@ fn partial_transfer(
     tx: &ckb_std::ckb_types::packed::Transaction,
     type_hash: &[u8; 32],
 ) -> Result<()> {
-    const REG: usize = FACTORY_CLAIM_REGISTRY_BYTES_LEN;
-    const START: usize = 10;
     if raw.len() != PORTABLE_PARTIAL_TRANSFER_WITNESS_LEN
         || tx.raw().inputs().len() != 2
         || tx.raw().outputs().len() != 2
@@ -242,13 +240,27 @@ fn partial_transfer(
     }
     check_fee(1, 1)?;
     let (terms, signature) = raw.split_at(PORTABLE_PARTIAL_TRANSFER_TERMS_LEN);
-    let sender_index = usize::from(terms[8]);
-    let recipient_index = usize::from(terms[9]);
+    let source = header_at(0, Source::Input)?;
+    let old = FactoryMultiAssetStateHeader::parse(&source)?;
+    let leg = partial_leg(0, type_hash, &old, &terms[8..], tx)?;
+    let digest = portable_partial_transfer_digest(type_hash, &old, terms);
+    verify_exchange_owner_signature(leg.sender, signature, &digest)
+}
+
+fn partial_leg<'a>(
+    index: usize,
+    type_hash: &[u8],
+    old: &FactoryMultiAssetStateHeader,
+    terms: &'a [u8],
+    tx: &ckb_std::ckb_types::packed::Transaction,
+) -> Result<Leg<'a>> {
+    const REG: usize = FACTORY_CLAIM_REGISTRY_BYTES_LEN;
+    const START: usize = 2;
+    let sender_index = usize::from(terms[0]);
+    let recipient_index = usize::from(terms[1]);
     let before = FactoryClaimRegistry::parse(&terms[START..START + REG])?;
     let after = FactoryClaimRegistry::parse(&terms[START + REG..START + 2 * REG])?;
     let manifest = MultiAssetVaultManifest::parse(&terms[START + 2 * REG..])?;
-    let source = header_at(0, Source::Input)?;
-    let old = FactoryMultiAssetStateHeader::parse(&source)?;
     if old.claim_registry_root() != Some(before.commitment().as_slice())
         || old.claim_registry_count() != Some(before.count())
         || old.claim_registry_outstanding() != Some(before.aggregate()?)
@@ -286,9 +298,8 @@ fn partial_transfer(
             return bad();
         }
     }
-    verify_state_only_registry(0, type_hash, &old, &manifest, &after, tx)?;
-    let digest = portable_partial_transfer_digest(type_hash, &old, terms);
-    verify_exchange_owner_signature(sender, signature, &digest)
+    verify_state_only_registry(index, type_hash, old, &manifest, &after, tx)?;
+    Ok(Leg { sender, recipient })
 }
 
 fn verify_state_only_registry(
@@ -471,10 +482,23 @@ pub(super) fn verify_operation(
     if raw.starts_with(PORTABLE_PARTIAL_TRANSFER_MAGIC) {
         return partial_transfer(raw, tx, &load_script_hash().map_err(encoding)?);
     }
+    let partial = raw.starts_with(PORTABLE_PARTIAL_EXCHANGE_MAGIC);
     let exchange = raw.starts_with(PORTABLE_RIGHTS_EXCHANGE_MAGIC);
-    let (inputs, outputs) = if exchange { (3, 3) } else { (5, 7) };
-    if (!exchange && !raw.starts_with(PORTABLE_PAYOUT_MAGIC))
-        || raw.len() != PORTABLE_PAYOUT_WITNESS_LEN
+    let (inputs, outputs, terms_len, frame_len) = if partial {
+        (
+            3,
+            3,
+            PORTABLE_PARTIAL_EXCHANGE_TERMS_LEN,
+            PORTABLE_PARTIAL_EXCHANGE_WITNESS_LEN,
+        )
+    } else if exchange {
+        (3, 3, PORTABLE_PAYOUT_TERMS_LEN, PORTABLE_PAYOUT_WITNESS_LEN)
+    } else if raw.starts_with(PORTABLE_PAYOUT_MAGIC) {
+        (5, 7, PORTABLE_PAYOUT_TERMS_LEN, PORTABLE_PAYOUT_WITNESS_LEN)
+    } else {
+        return bad();
+    };
+    if raw.len() != frame_len
         || tx.raw().inputs().len() != inputs
         || tx.raw().outputs().len() != outputs
     {
@@ -510,8 +534,14 @@ pub(super) fn verify_operation(
     pb.validate_header(&hb)?;
     let a_type = blake2b256(&[a.as_slice()]);
     let b_type = blake2b256(&[b.as_slice()]);
-    let (terms, signatures) = raw.split_at(PORTABLE_PAYOUT_TERMS_LEN);
-    let (leg_a, leg_b) = if exchange {
+    let (terms, signatures) = raw.split_at(terms_len);
+    let (leg_a, leg_b) = if partial {
+        let (leg_a, leg_b) = terms[8..].split_at(PORTABLE_PARTIAL_LEG_LEN);
+        (
+            partial_leg(0, &a_type, &ha, leg_a, tx)?,
+            partial_leg(1, &b_type, &hb, leg_b, tx)?,
+        )
+    } else if exchange {
         (
             rights_exchange_leg(0, &a_type, &ha, terms, tx)?,
             rights_exchange_leg(1, &b_type, &hb, terms, tx)?,
@@ -528,7 +558,11 @@ pub(super) fn verify_operation(
     {
         return bad();
     }
-    let digest = portable_payout_digest(&a_type, &ha, &b_type, &hb, terms);
+    let digest = if partial {
+        portable_partial_exchange_digest(&[a_type, b_type], [&ha, &hb], terms)
+    } else {
+        portable_payout_digest(&a_type, &ha, &b_type, &hb, terms)
+    };
     verify_exchange_owner_signature(leg_a.sender, &signatures[..64], &digest)?;
     verify_exchange_owner_signature(leg_b.sender, &signatures[64..], &digest)
 }

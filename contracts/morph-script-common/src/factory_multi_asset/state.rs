@@ -865,15 +865,19 @@ pub struct FactoryTypeProfile<'a> {
 pub const PORTABLE_PAYOUT_MAGIC: &[u8; 8] = b"MORPHPP1";
 pub const PORTABLE_RIGHTS_EXCHANGE_MAGIC: &[u8; 8] = b"MORPHPR1";
 pub const PORTABLE_PARTIAL_TRANSFER_MAGIC: &[u8; 8] = b"MORPHPT1";
+pub const PORTABLE_PARTIAL_EXCHANGE_MAGIC: &[u8; 8] = b"MORPHPX1";
 pub const PORTABLE_RENEWAL_MAGIC: &[u8; 8] = b"MORPHVR1";
 pub const PORTABLE_RESERVE_EXIT_MAGIC: &[u8; 8] = b"MORPHRX1";
 pub const PORTABLE_MANIFEST_LEN: usize = 101;
 pub const PORTABLE_PAYOUT_TERMS_LEN: usize =
     8 + 4 * FACTORY_CLAIM_REGISTRY_BYTES_LEN + 4 * PORTABLE_MANIFEST_LEN;
 pub const PORTABLE_PAYOUT_WITNESS_LEN: usize = PORTABLE_PAYOUT_TERMS_LEN + 128;
-pub const PORTABLE_PARTIAL_TRANSFER_TERMS_LEN: usize =
-    8 + 2 + 2 * FACTORY_CLAIM_REGISTRY_BYTES_LEN + PORTABLE_MANIFEST_LEN;
+pub const PORTABLE_PARTIAL_LEG_LEN: usize =
+    2 + 2 * FACTORY_CLAIM_REGISTRY_BYTES_LEN + PORTABLE_MANIFEST_LEN;
+pub const PORTABLE_PARTIAL_TRANSFER_TERMS_LEN: usize = 8 + PORTABLE_PARTIAL_LEG_LEN;
 pub const PORTABLE_PARTIAL_TRANSFER_WITNESS_LEN: usize = PORTABLE_PARTIAL_TRANSFER_TERMS_LEN + 64;
+pub const PORTABLE_PARTIAL_EXCHANGE_TERMS_LEN: usize = 8 + 2 * PORTABLE_PARTIAL_LEG_LEN;
+pub const PORTABLE_PARTIAL_EXCHANGE_WITNESS_LEN: usize = PORTABLE_PARTIAL_EXCHANGE_TERMS_LEN + 128;
 pub const PORTABLE_VAULT_MARKER: u8 = 1;
 
 pub fn portable_payout_digest(
@@ -901,6 +905,15 @@ pub fn portable_partial_transfer_digest(
     type_hash: &[u8; 32], source: &FactoryMultiAssetStateHeader, terms: &[u8],
 ) -> [u8; 32] {
     blake2b256(&[b"MORPH_PORTABLE_PARTIAL_TRANSFER_V1", type_hash, source.as_bytes(), terms])
+}
+
+pub fn portable_partial_exchange_digest(
+    types: &[[u8; 32]; 2], sources: [&FactoryMultiAssetStateHeader; 2], terms: &[u8],
+) -> [u8; 32] {
+    blake2b256(&[
+        b"MORPH_PORTABLE_PARTIAL_EXCHANGE_V1",
+        &types[0], sources[0].as_bytes(), &types[1], sources[1].as_bytes(), terms,
+    ])
 }
 
 pub fn portable_reserve_exit_digest(tx_hash: &[u8; 32]) -> [u8; 32] {
