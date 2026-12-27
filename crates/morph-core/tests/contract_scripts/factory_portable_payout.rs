@@ -312,6 +312,223 @@ fn paid_record(registry: &[u8], index: usize, amount: u64) -> Vec<u8> {
     factory::encode_claim_registry(&records).unwrap()
 }
 
+fn exchange_agreement(
+    plan: &Plan,
+    source: [(&TransactionView, usize); 2],
+    before: &[Vec<u8>; 2],
+    after: &[Vec<u8>; 2],
+    owners: [u8; 2],
+) -> Bytes {
+    let mut terms = factory::PORTABLE_RIGHTS_EXCHANGE_MAGIC.to_vec();
+    for side in 0..2 {
+        let manifest = plan.manifest[side].encode().unwrap();
+        terms.extend_from_slice(&before[side]);
+        terms.extend_from_slice(&after[side]);
+        terms.extend_from_slice(&manifest);
+        terms.extend_from_slice(&manifest);
+    }
+    let types: [[u8; 32]; 2] = source.map(|(tx, index)| {
+        tx.outputs()
+            .get(index)
+            .unwrap()
+            .type_()
+            .to_opt()
+            .unwrap()
+            .calc_script_hash()
+            .unpack()
+    });
+    let [a, b] = source.map(|(tx, index)| data(tx, index));
+    let digest = factory::portable_payout_digest(
+        &types[0],
+        &factory::FactoryMultiAssetStateHeader::parse(&a).unwrap(),
+        &types[1],
+        &factory::FactoryMultiAssetStateHeader::parse(&b).unwrap(),
+        &terms,
+    );
+    for owner in owners {
+        terms.extend_from_slice(&signature(&signing_key(owner), &digest));
+    }
+    terms.into()
+}
+
+fn exchange(
+    plan: &mut Plan,
+    source: [(&TransactionView, usize); 2],
+    after: &[Vec<u8>; 2],
+    fee: OutPoint,
+    agreement: Bytes,
+) -> TransactionView {
+    let mut builder = TransactionBuilder::default();
+    for side in 0..2 {
+        let (state, index) = source[side];
+        let mut fields = factory::FactoryMultiAssetStateHeader::parse(&data(state, index))
+            .unwrap()
+            .fields();
+        fields.update_number += 1;
+        let registry = factory::FactoryClaimRegistry::parse(&after[side]).unwrap();
+        let next = fields
+            .encode_with_claim_registry(
+                &ROOTS[side],
+                &registry.commitment(),
+                registry.aggregate().unwrap(),
+                registry.count() as u8,
+            )
+            .unwrap();
+        builder = builder
+            .input(CellInput::new(point(state, index), 0))
+            .cell_dep(
+                CellDep::new_builder()
+                    .out_point(point(&plan.vaults[side], 1))
+                    .build(),
+            )
+            .output(state.outputs().get(index).unwrap())
+            .output_data(Bytes::from(next).pack());
+    }
+    let raw = plan.live.complete_tx(
+        builder
+            .input(CellInput::new(fee, 0))
+            .output(fee_change(&plan.fee_lock))
+            .output_data(Bytes::new().pack())
+            .build(),
+    );
+    output_witness(&raw, agreement)
+}
+
+#[test]
+#[ignore = "requires built RISC-V scripts"]
+fn factory_state_only_exchange_keeps_vault_outpoints_and_rights_usable() {
+    let mut plan = setup(true);
+    let exchanged = plan
+        .paid
+        .each_ref()
+        .map(|registry| paid_record(registry, 0, 0));
+    let states = plan.states.clone();
+    let source = [(&states[0], 0), (&states[1], 0)];
+    let agreement = exchange_agreement(&plan, source, &plan.original, &exchanged, [7, 9]);
+    let fee = fee_cell(&mut plan.live, &plan.fee_lock);
+    let first = exchange(&mut plan, source, &exchanged, fee, agreement.clone());
+
+    // Neither Bob nor either roster supplies a new signature. Alice replaces
+    // the prepared fee wrapper while retaining both original owner approvals.
+    plan.live
+        .cells
+        .remove(&first.inputs().get(2).unwrap().previous_output())
+        .unwrap();
+    let fee = fee_cell(&mut plan.live, &plan.fee_lock);
+    let replacement = exchange(&mut plan, source, &exchanged, fee, agreement);
+    assert_ne!(first.hash(), replacement.hash());
+    assert_eq!(
+        first.witnesses().as_slice(),
+        replacement.witnesses().as_slice()
+    );
+    let packed = replacement.witnesses().get(0).unwrap().raw_data();
+    let frame = WitnessArgs::from_slice(&packed)
+        .unwrap()
+        .output_type()
+        .to_opt()
+        .unwrap();
+    let mut missing = frame.raw_data().to_vec();
+    missing[factory::PORTABLE_PAYOUT_TERMS_LEN + 64..].fill(0);
+    assert!(
+        plan.live
+            .verify_tx(&output_witness(&replacement, missing.into()), 200_000_000)
+            .is_err()
+    );
+    let inputs: Vec<_> = replacement
+        .inputs()
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, input)| (i != 1).then_some(input))
+        .collect();
+    assert!(
+        plan.live
+            .verify_tx(
+                &replacement.as_advanced_builder().set_inputs(inputs).build(),
+                200_000_000
+            )
+            .is_err()
+    );
+    let vault_points = plan.vaults.each_ref().map(|tx| point(tx, 1));
+    let vaults = vault_points
+        .each_ref()
+        .map(|p| plan.live.get_cell(p).unwrap());
+    apply(
+        &mut plan.live,
+        &replacement,
+        FEE,
+        "state-only rights exchange",
+    );
+    assert_eq!(replacement.outputs().len(), 3);
+    for side in 0..2 {
+        assert_eq!(
+            plan.live.get_cell(&vault_points[side]),
+            Some(vaults[side].clone())
+        );
+        let source = data(&plan.states[side], 0);
+        let output = data(&replacement, side);
+        let source = factory::FactoryMultiAssetStateHeader::parse(&source).unwrap();
+        let output = factory::FactoryMultiAssetStateHeader::parse(&output).unwrap();
+        assert_eq!(source.outpoint_root(), output.outpoint_root());
+        assert_eq!(
+            source.participants_commitment(),
+            output.participants_commitment()
+        );
+        let original = factory::FactoryClaimRegistry::parse(&plan.original[side]).unwrap();
+        let changed = factory::FactoryClaimRegistry::parse(&exchanged[side]).unwrap();
+        assert_eq!(original.record(1).unwrap(), changed.record(1).unwrap());
+    }
+    let source = [(&replacement, 0), (&replacement, 1)];
+    let original = plan.original.clone();
+    // A separate continuation branch demonstrates reuse before either withdrawal.
+    let reverse = exchange_agreement(&plan, source, &exchanged, &original, [9, 7]);
+    let fee = fee_cell(&mut plan.live, &plan.fee_lock);
+    let reverse = exchange(&mut plan, source, &original, fee, reverse);
+    let mut continued = plan.live.clone();
+    apply(
+        &mut continued,
+        &reverse,
+        FEE,
+        "new owners exchange their rights again",
+    );
+    for side in 0..2 {
+        assert_eq!(
+            continued.get_cell(&vault_points[side]),
+            Some(vaults[side].clone())
+        );
+    }
+    for side in 0..2 {
+        let withdrawal = build_registry_withdrawal(
+            &mut plan.live,
+            &vaults[side].0.lock(),
+            (&replacement, side),
+            (&plan.vaults[side], 1),
+            ROOTS[side],
+            &exchanged[side],
+            &plan.paid[side],
+            &plan.manifest[side],
+            &plan.residual[side],
+            0,
+            &plan.locks[1 - side],
+            &signing_key([9, 7][side]),
+            TRADE,
+        );
+        apply(
+            &mut plan.live,
+            &withdrawal,
+            0,
+            "new rights holder withdraws independently",
+        );
+        assert_eq!(
+            u64::from(withdrawal.outputs().get(2).unwrap().capacity()),
+            TRADE
+        );
+        assert_eq!(
+            plan.residual[side].vaults[0].value.business_ckb,
+            OTHER[side]
+        );
+    }
+}
+
 fn reserve_exit(
     live: &mut Context,
     (state, vault): (&TransactionView, &TransactionView),

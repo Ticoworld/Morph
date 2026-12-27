@@ -863,6 +863,7 @@ pub struct FactoryTypeProfile<'a> {
 }
 
 pub const PORTABLE_PAYOUT_MAGIC: &[u8; 8] = b"MORPHPP1";
+pub const PORTABLE_RIGHTS_EXCHANGE_MAGIC: &[u8; 8] = b"MORPHPR1";
 pub const PORTABLE_RENEWAL_MAGIC: &[u8; 8] = b"MORPHVR1";
 pub const PORTABLE_RESERVE_EXIT_MAGIC: &[u8; 8] = b"MORPHRX1";
 pub const PORTABLE_MANIFEST_LEN: usize = 101;

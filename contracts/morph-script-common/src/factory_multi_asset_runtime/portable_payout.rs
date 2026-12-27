@@ -227,6 +227,68 @@ struct Leg<'a> {
     recipient: &'a [u8],
 }
 
+fn rights_exchange_leg<'a>(
+    index: usize,
+    type_hash: &[u8],
+    old: &FactoryMultiAssetStateHeader,
+    terms: &'a [u8],
+    tx: &ckb_std::ckb_types::packed::Transaction,
+) -> Result<Leg<'a>> {
+    const REG: usize = FACTORY_CLAIM_REGISTRY_BYTES_LEN;
+    const MAN: usize = PORTABLE_MANIFEST_LEN;
+    let start = 8 + index * (2 * REG + 2 * MAN);
+    let before = FactoryClaimRegistry::parse(&terms[start..start + REG])?;
+    let after = FactoryClaimRegistry::parse(&terms[start + REG..start + 2 * REG])?;
+    let manifest_bytes = &terms[start + 2 * REG..start + 2 * REG + MAN];
+    let manifest = MultiAssetVaultManifest::parse(manifest_bytes)?;
+    if manifest_bytes != &terms[start + 2 * REG + MAN..start + 2 * REG + 2 * MAN]
+        || old.claim_registry_root() != Some(before.commitment().as_slice())
+        || old.claim_registry_count() != Some(before.count())
+        || old.claim_registry_outstanding() != Some(before.aggregate()?)
+    {
+        return bad();
+    }
+    let [(_, sender, recipient)] = exchange_changed_records(&before, &after, false)?
+        .try_into()
+        .map_err(|_| ScriptError::FactoryMultiAssetPartitionMismatch)?;
+    if read_u64(sender, 105) != 0 {
+        return bad();
+    }
+    preserve_state_carrier(index, type_hash)?;
+    no_vault_inputs(&manifest)?;
+    let dep = tx
+        .raw()
+        .cell_deps()
+        .get(index)
+        .ok_or(ScriptError::VaultOutPointMismatch)?;
+    if dep.dep_type().as_slice() != [0]
+        || old.outpoint_root()
+            != multi_asset_outpoint_set_commitment(
+                old.content_root(),
+                1,
+                dep.out_point().as_slice(),
+            )?
+    {
+        return Err(ScriptError::VaultOutPointMismatch);
+    }
+    check_vault(index, Source::CellDep, old, type_hash, &manifest)?;
+    let mut fields = old.fields();
+    fields.update_number = fields
+        .update_number
+        .checked_add(1)
+        .ok_or(ScriptError::NonMonotonicStateNumber)?;
+    let expected = fields.encode_with_claim_registry(
+        &hash32(old.economic_root().ok_or(ScriptError::FactoryIdMismatch)?),
+        &after.commitment(),
+        after.aggregate()?,
+        after.count() as u8,
+    )?;
+    if header_at(index, Source::Output)? != expected {
+        return bad();
+    }
+    Ok(Leg { sender, recipient })
+}
+
 fn payout_leg<'a>(
     index: usize,
     type_hash: &[u8],
@@ -330,14 +392,16 @@ pub(super) fn verify_operation(
     if raw.starts_with(PORTABLE_RENEWAL_MAGIC) {
         return renewal(raw, tx, &load_script_hash().map_err(encoding)?);
     }
-    if !raw.starts_with(PORTABLE_PAYOUT_MAGIC)
+    let exchange = raw.starts_with(PORTABLE_RIGHTS_EXCHANGE_MAGIC);
+    let (inputs, outputs) = if exchange { (3, 3) } else { (5, 7) };
+    if (!exchange && !raw.starts_with(PORTABLE_PAYOUT_MAGIC))
         || raw.len() != PORTABLE_PAYOUT_WITNESS_LEN
-        || tx.raw().inputs().len() != 5
-        || tx.raw().outputs().len() != 7
+        || tx.raw().inputs().len() != inputs
+        || tx.raw().outputs().len() != outputs
     {
         return bad();
     }
-    check_fee(4, 6)?;
+    check_fee(inputs - 1, outputs - 1)?;
     let state = |index| {
         load_cell_type(index, Source::Input)
             .map_err(encoding)?
@@ -368,8 +432,17 @@ pub(super) fn verify_operation(
     let a_type = blake2b256(&[a.as_slice()]);
     let b_type = blake2b256(&[b.as_slice()]);
     let (terms, signatures) = raw.split_at(PORTABLE_PAYOUT_TERMS_LEN);
-    let leg_a = payout_leg(0, &a_type, &ha, terms)?;
-    let leg_b = payout_leg(1, &b_type, &hb, terms)?;
+    let (leg_a, leg_b) = if exchange {
+        (
+            rights_exchange_leg(0, &a_type, &ha, terms, tx)?,
+            rights_exchange_leg(1, &b_type, &hb, terms, tx)?,
+        )
+    } else {
+        (
+            payout_leg(0, &a_type, &ha, terms)?,
+            payout_leg(1, &b_type, &hb, terms)?,
+        )
+    };
     if ha.chain_id() != hb.chain_id()
         || leg_a.sender[32..97] != leg_b.recipient[32..97]
         || leg_b.sender[32..97] != leg_a.recipient[32..97]
