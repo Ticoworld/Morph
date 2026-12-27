@@ -153,6 +153,12 @@ pub struct Factory {
     pub allocation: Allocation,
 }
 
+#[derive(Clone, Copy)]
+pub enum SourceBinding {
+    LogicalCustody,
+    ExactVault,
+}
+
 impl Factory {
     pub fn validate(&self) -> Result<()> {
         let core = &self.core;
@@ -199,7 +205,14 @@ impl Factory {
 
     /// Physical Vault references are resolved by core. All other context is signed.
     pub fn anchor(&self) -> Result<Id> {
+        self.source(SourceBinding::LogicalCustody)
+    }
+
+    pub fn source(&self, binding: SourceBinding) -> Result<Id> {
         self.validate()?;
+        if matches!(binding, SourceBinding::ExactVault) {
+            return digest(b"MORPH_NATIVE_REFERENCE_SOURCE_V1", &self.core);
+        }
         let mut logical = self.core.clone();
         for vault in &mut logical.backing {
             vault.outpoint = OutPoint {
@@ -211,13 +224,13 @@ impl Factory {
         Ok(blake2b256(&[b"MORPH_COMPOSABLE_MODEL_SOURCE_V1", &bytes]))
     }
 
-    fn committed(mut self, balances: BTreeMap<(Asset, Owner), u128>) -> Result<Self> {
-        self.allocation.sequence = self
+    fn successor(&self, balances: BTreeMap<(Asset, Owner), u128>) -> Result<Allocation> {
+        let sequence = self
             .allocation
             .sequence
             .checked_add(1)
             .ok_or(Error::Quantity)?;
-        self.allocation.buckets = balances
+        let buckets = balances
             .into_iter()
             .filter(|(_, amount)| *amount != 0)
             .map(|((asset, owner), amount)| Bucket {
@@ -226,9 +239,15 @@ impl Factory {
                 amount,
             })
             .collect();
-        self.core.economic_root = self.allocation.root()?;
-        self.validate()?;
-        Ok(self)
+        Ok(Allocation { sequence, buckets })
+    }
+
+    pub fn with_allocation(&self, allocation: Allocation) -> Result<Self> {
+        let mut core = self.core.clone();
+        core.economic_root = allocation.root()?;
+        let next = Self { core, allocation };
+        next.validate()?;
+        Ok(next)
     }
 
     fn balances(&self) -> BTreeMap<(Asset, Owner), u128> {
@@ -294,6 +313,23 @@ impl Transfer {
 }
 
 pub fn apply(factories: &mut [Factory], agreement: &Agreement) -> Result<()> {
+    let successors = stage_transfer(factories, agreement, SourceBinding::LogicalCustody)?
+        .into_iter()
+        .map(|(index, allocation)| Ok((index, factories[index].with_allocation(allocation)?)))
+        .collect::<Result<Vec<_>>>()?;
+    for (index, next) in successors {
+        factories[index] = next;
+    }
+    Ok(())
+}
+
+/// Verify all owner approvals and stage allocations indexed by the supplied source slice.
+/// Core adopts the entire batch in one transition.
+pub fn stage_transfer(
+    factories: &[Factory],
+    agreement: &Agreement,
+    binding: SourceBinding,
+) -> Result<Vec<(usize, Allocation)>> {
     let Transfer { version, legs } = &agreement.transfer;
     if *version != 1 || !(1..=2).contains(&legs.len()) || legs.len() != agreement.signatures.len() {
         return Err(Error::Authorization);
@@ -313,7 +349,7 @@ pub fn apply(factories: &mut [Factory], agreement: &Agreement) -> Result<()> {
             .enumerate()
             .filter(|(_, f)| f.core.factory == leg.factory);
         let (index, factory) = matches.next().ok_or(Error::Stale)?;
-        if matches.next().is_some() || factory.anchor()? != leg.source {
+        if matches.next().is_some() || factory.source(binding)? != leg.source {
             return Err(Error::Stale);
         }
         if chain
@@ -338,14 +374,10 @@ pub fn apply(factories: &mut [Factory], agreement: &Agreement) -> Result<()> {
             .or_default();
         *balance = balance.checked_add(leg.amount).ok_or(Error::Quantity)?;
     }
-    let successors: Vec<_> = staged
+    staged
         .into_iter()
-        .map(|(index, balances)| Ok((index, factories[index].clone().committed(balances)?)))
-        .collect::<Result<_>>()?;
-    for (index, next) in successors {
-        factories[index] = next;
-    }
-    Ok(())
+        .map(|(index, balances)| Ok((index, factories[index].successor(balances)?)))
+        .collect()
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -379,42 +411,58 @@ pub struct Payment {
 /// Model an independently authorized settlement and its required custody effect.
 /// An adapter must enforce the actual Vault spend and exact recipient output.
 pub fn withdraw(factory: &mut Factory, request: &Withdrawal, signature: &[u8]) -> Result<Payment> {
-    if request.version != 1 || request.source != factory.anchor()? {
+    let (allocation, payment) =
+        stage_withdrawal(factory, request, signature, SourceBinding::LogicalCustody)?;
+    let mut next = factory.clone();
+    let vault = next
+        .core
+        .backing
+        .iter_mut()
+        .find(|v| v.asset == payment.asset)
+        .ok_or(Error::Custody)?;
+    vault.business = vault
+        .business
+        .checked_sub(payment.quantity)
+        .ok_or(Error::Custody)?;
+    vault.outpoint = request.successor;
+    *factory = next.with_allocation(allocation)?;
+    Ok(payment)
+}
+
+/// Stage a successor allocation and the exact payment effect core must authenticate.
+pub fn stage_withdrawal(
+    factory: &Factory,
+    request: &Withdrawal,
+    signature: &[u8],
+    binding: SourceBinding,
+) -> Result<(Allocation, Payment)> {
+    if request.version != 1 || request.source != factory.source(binding)? {
         return Err(Error::Stale);
     }
     if request.amount == 0 {
         return Err(Error::Entitlement);
     }
     verify(&request.owner, &request.digest()?, signature)?;
-    let mut next = factory.clone();
-    if next
-        .core
-        .backing
-        .iter()
-        .any(|v| v.outpoint == request.successor)
+    if request.successor.transaction == [0; 32]
+        || factory
+            .core
+            .backing
+            .iter()
+            .any(|v| v.outpoint == request.successor)
     {
         return Err(Error::Custody);
     }
-    let vault = next
-        .core
-        .backing
-        .iter_mut()
-        .find(|v| v.asset == request.asset)
-        .ok_or(Error::Custody)?;
-    vault.business = vault
-        .business
-        .checked_sub(request.amount)
-        .ok_or(Error::Quantity)?;
-    vault.outpoint = request.successor;
     let mut balances = factory.balances();
     let source = balances
         .get_mut(&(request.asset, request.owner.clone()))
         .ok_or(Error::Quantity)?;
     *source = source.checked_sub(request.amount).ok_or(Error::Quantity)?;
-    *factory = next.committed(balances)?;
-    Ok(Payment {
-        asset: request.asset,
-        quantity: request.amount,
-        payout_lock: request.owner.payout_lock,
-    })
+    Ok((
+        factory.successor(balances)?,
+        Payment {
+            asset: request.asset,
+            quantity: request.amount,
+            payout_lock: request.owner.payout_lock,
+        },
+    ))
 }

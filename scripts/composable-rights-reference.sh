@@ -7,6 +7,7 @@ cargo build --locked --offline -p morph-core --example composable_rights
 
 runner="${CARGO_TARGET_DIR:-target}/debug/examples/composable_rights"
 run="$(mktemp -d)"
+"$runner" native
 "$runner" demo
 "$runner" prepare "$run/packages"
 for owner in alice bob; do

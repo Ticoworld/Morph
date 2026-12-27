@@ -1,5 +1,6 @@
 //! Synthetic host reference. No CKB node, wallet or production keys.
 mod model;
+mod native;
 
 use k256::ecdsa::SigningKey;
 use model::*;
@@ -352,12 +353,13 @@ fn main() -> RunResult {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
         [cmd] if cmd == "demo" => { local_lifecycle()?; cross_asset_lifecycle()?; }
+        [cmd] if cmd == "native" => native::lifecycle()?,
         [cmd, dir] if cmd == "prepare" => prepare(&PathBuf::from(dir))?,
         [cmd, dir, owner] if cmd == "restore" => { restore(Path::new(dir), owner)?; }
         [cmd, dir, owner] if cmd == "recover" && matches!(owner.as_str(), "alice" | "bob") => {
             finish(read(&Path::new(dir).join(format!("{owner}-settlement-view.json")))?)?;
         }
-        _ => return Err("usage: demo | prepare NEW_DIRECTORY | restore DIRECTORY alice|bob | recover DIRECTORY alice|bob".into()),
+        _ => return Err("usage: native | demo | prepare NEW_DIRECTORY | restore DIRECTORY alice|bob | recover DIRECTORY alice|bob".into()),
     }
     Ok(())
 }
